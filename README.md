@@ -1,4 +1,4 @@
-# PulseDeck
+# Spotify from Rust
 
 Независимый клиент Spotify Premium для Windows x64 на Rust. Интерфейс работает на egui и eframe, локальный аудиовыход и Spotify Connect используют librespot. Для каталога и команд используется Spotify Web API. Клиент не связан со Spotify.
 
@@ -6,10 +6,18 @@
 
 ## Первый вход
 
-1. Скачай PulseDeck.exe из [Releases](https://github.com/Luzeq123/PulseDeck/releases). Сборка без цифровой подписи. Проверить SHA-256 можно командой `Get-FileHash .\PulseDeck.exe`. Сверь результат с файлом в том же релизе.
+1. Скачай Spotify-from-Rust.exe из [Releases](https://github.com/Luzeq123/Spotify-from-Rust/releases). Сборка без цифровой подписи. Проверить SHA-256 можно командой `Get-FileHash .\Spotify-from-Rust.exe`. Сверь результат с файлом в том же релизе.
 2. Создай приложение в [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) с доступом Web API. В поле Redirect URI добавь точный адрес `http://127.0.0.1:8897/callback`. Сохрани изменения.
-3. Открой PulseDeck и вставь **Client ID**. Не вводи Client Secret, пароль или токены. Выбери качество и нажми «Войти через Spotify». Разрешения подтверждаются в браузере на accounts.spotify.com. Если приложение создано другим пользователем, владелец должен добавить аккаунт в разрешённые для разработки.
+3. Открой Spotify from Rust и вставь **Client ID**. Не вводи Client Secret, пароль или токены. Выбери качество и нажми «Войти через Spotify». Разрешения подтверждаются в браузере на accounts.spotify.com. Если приложение создано другим пользователем, владелец должен добавить аккаунт в разрешённые для разработки.
 4. После входа выбери трек и нажми ▶. На странице «Звук и устройства» можно выбрать другой активный выход. Если видишь «Только пульт», локальное подключение не состоялось. Запусти Spotify на другом устройстве, обнови список и выбери его.
+
+## Оформление
+
+Нажми значок палитры справа вверху. Можно выбрать одну из пяти тем или отдельно настроить акцент, фон окна и панели. Выбор сохраняется автоматически. Кнопка «Вернуть цвета Spotify» восстанавливает исходное оформление.
+
+После входа слева находится медиатека с фильтром, сверху поиск и кнопка главной, снизу управление воспроизведением. Правая панель «Сейчас играет» скрывается в узком окне.
+
+Значок взят из установленного приложения Spotify для личной сборки. Товарные знаки принадлежат Spotify. Проект не является официальным приложением.
 
 ## Управление
 
@@ -23,16 +31,16 @@
 
 ## Данные и сборка
 
-Вход использует [OAuth PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). Приложение принимает ответ на loopback-адресе до 150 секунд. Refresh token хранится в диспетчере учётных данных Windows. Client ID и параметры звука записываются в `%APPDATA%\PulseDeck\settings.json`. Для удаления токена выбери «Выйти и удалить токен с ПК». Выданный доступ можно отозвать в настройках Spotify.
+Вход использует [OAuth PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). Приложение принимает ответ на loopback-адресе до 150 секунд. Refresh token хранится в диспетчере учётных данных Windows. Client ID, тема и параметры звука записываются в `%APPDATA%\PulseDeck\settings.json`. Для удаления токена выбери «Выйти и удалить токен с ПК». Выданный доступ можно отозвать в настройках Spotify.
 
-На Windows с Rust stable и MSVC Build Tools или MinGW-w64 выполни команды в корне проекта.
+Для значка нужен компилятор ресурсов windres (GNU) или rc.exe (MSVC). На Windows с Rust stable и MSVC Build Tools или MinGW-w64 выполни команды в корне проекта.
 
 ```powershell
 cargo test --locked
 cargo build --release --locked
 ```
 
-При использовании Rust GNU со встроенными библиотеками линковщика перед сборкой можно установить `$env:RUSTFLAGS = '-C link-self-contained=yes'`. Готовый файл по умолчанию находится в `target\release\pulse_deck.exe`. Используй зафиксированный Cargo.lock для совместимости vergen с librespot 0.8.
+При использовании Rust GNU со встроенными библиотеками линковщика перед сборкой можно установить `$env:RUSTFLAGS = '-C link-self-contained=yes'`. Готовый файл по умолчанию находится в `target\release\spotify-from-rust.exe`. Используй зафиксированный Cargo.lock для совместимости vergen с librespot 0.8.
 
 ## Проверка с Premium
 

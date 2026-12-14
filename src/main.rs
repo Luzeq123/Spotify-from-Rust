@@ -3,52 +3,10 @@ mod art;
 mod auth;
 const HOME: &str = "me/player/recently-played?limit=40";
 const LISTS: &str = "me/playlists?limit=40";
+mod look;
 mod meter;
-fn vinyl(u: &mut Ui) {
-    let (r, _) = u.allocate_exact_size(vec2(250., 250.), e::Sense::hover());
-    let p = u.painter();
-    let o = r.center();
-    p.circle_filled(o, 123., C::from_rgb(8, 11, 16));
-    for i in 0..29 {
-        let rad = 44. + 2.65 * i as f32;
-        p.circle_stroke(o, rad, e::Stroke::new(1_f32, C::from_rgb(32, 43, 51)));
-        for a in [0.7, 3.84] {
-            let points = (0..17)
-                .map(|j| o + e::Vec2::angled(a + j as f32 * 0.034) * rad)
-                .collect();
-            p.add(e::Shape::line(
-                points,
-                e::Stroke::new(1.2_f32, C::from_rgb(55, 74, 83)),
-            ));
-        }
-    }
-    p.circle_filled(o, 42., MINT);
-    p.circle_filled(o, 7., BG);
-}
-fn icon() -> e::IconData {
-    let mut rgba = vec![];
-    for y in 0..64i32 {
-        for x in 0..64i32 {
-            let d = (x - 32).pow(2) + (y - 32).pow(2);
-            let line = [7, 15, 21, 12, 6]
-                .iter()
-                .enumerate()
-                .any(|(i, h)| (x - 16 - i as i32 * 8).abs() <= 2 && (y - 32).abs() < *h);
-            rgba.extend_from_slice(if line {
-                &[15, 18, 24, 255]
-            } else if d < 990 {
-                &[89, 235, 184, 255]
-            } else {
-                &[0, 0, 0, 0]
-            });
-        }
-    }
-    e::IconData {
-        rgba,
-        width: 64,
-        height: 64,
-    }
-}
+mod shell;
+use look::*;
 mod engine;
 use eframe::egui::{self as e, Color32 as C, RichText as T, Ui, ViewportCommand as VC, vec2};
 use engine::{Job, Msg, enc};
@@ -60,10 +18,8 @@ use std::{
     sync::mpsc::{Receiver, Sender, channel},
     time::{Duration, Instant},
 };
-const MINT: C = C::from_rgb(89, 235, 184);
-const BG: C = C::from_rgb(15, 18, 24);
-const CARD: C = C::from_rgb(25, 30, 39);
-const SOFT: C = C::from_rgb(156, 169, 188);
+const MINT: C = C::from_rgb(30, 215, 96);
+const BG: C = C::from_rgb(0, 0, 0);
 const LIKES: &str = "me/tracks?limit=40";
 fn text(v: &V) -> &str {
     v.as_str().unwrap_or("")
@@ -140,6 +96,8 @@ fn next_path(v: &V) -> Option<String> {
 }
 #[derive(Serialize, Deserialize)]
 struct Pref {
+    #[serde(default)]
+    theme: Theme,
     id: String,
     q: u16,
     norm: bool,
@@ -159,6 +117,11 @@ impl Pref {
     }
 }
 struct Deck {
+    logo: e::TextureHandle,
+    sort: bool,
+    filter: String,
+    detail: bool,
+    saved_volume: u64,
     tx: Sender<Job>,
     rx: Receiver<Msg>,
     pref: Pref,
@@ -191,6 +154,12 @@ struct Deck {
 }
 impl Deck {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        fonts(&cc.egui_ctx);
+        let logo = cc.egui_ctx.load_texture(
+            "spotify",
+            e::ColorImage::from_rgba_unmultiplied([256, 256], &icon().rgba),
+            e::TextureOptions::LINEAR,
+        );
         let mut style = (*cc.egui_ctx.style()).clone();
         style.visuals = e::Visuals::dark();
         style.visuals.panel_fill = BG;
@@ -217,12 +186,18 @@ impl Deck {
                 id: String::new(),
                 q: 320,
                 norm: true,
+                theme: Theme::default(),
             });
-        let busy = !pref.id.is_empty();
+        let busy = pref.id.len() == 32 && pref.id.bytes().all(|c| c.is_ascii_hexdigit());
         if busy {
             let _ = tx.send(Job::Login(pref.id.clone(), false, pref.q, pref.norm));
         }
         Self {
+            logo,
+            sort: false,
+            filter: String::new(),
+            detail: true,
+            saved_volume: 50,
             tx,
             rx,
             pref,
@@ -291,7 +266,9 @@ impl Deck {
                         if was_ready {
                             self.pref.id.clear();
                         }
-                        self.pref.save();
+                        if was_ready {
+                            self.pref.save();
+                        }
                         self.now = V::Null;
                         self.devices.clear();
                         self.lists.clear();
@@ -368,11 +345,18 @@ impl Deck {
         u.checkbox(&mut self.pref.norm, "Выравнивать громкость");
     }
     fn login(&mut self, u: &mut Ui) {
-        u.heading(T::new("Настройка плеера").size(26.));
+        u.vertical_centered(|u| {
+            u.image((self.logo.id(), vec2(60., 60.)));
+            u.label(bold(NAME, 32.));
+            u.colored_label(
+                self.pref.theme.sub(),
+                "Неофициальный клиент для Spotify Premium",
+            );
+        });
         u.add_space(16.);
         u.hyperlink_to(
             T::new("1. Создать приложение в Spotify Dashboard ↗")
-                .color(MINT)
+                .color(self.pref.theme.a())
                 .underline(),
             "https://developer.spotify.com/dashboard",
         );
@@ -396,7 +380,10 @@ impl Deck {
             && self.pref.id.trim().bytes().all(|c| c.is_ascii_hexdigit());
         if u.add_enabled(
             valid && !self.busy,
-            e::Button::new(T::new("Войти через Spotify").strong().color(BG)).fill(MINT),
+            e::Button::new(bold("Войти через Spotify", 16.).color(ink(self.pref.theme.a())))
+                .min_size(vec2(450., 45.))
+                .fill(self.pref.theme.a())
+                .corner_radius(24.),
         )
         .clicked()
         {
@@ -414,18 +401,15 @@ impl Deck {
             u.spinner();
             u.label("Ожидаем авторизацию…");
         }
-        u.colored_label(
-            SOFT,
-            "Неофициальный клиент. Вход в браузере через OAuth PKCE.",
-        );
-        u.colored_label(MINT, &self.note);
+        u.colored_label(self.pref.theme.sub(), "Авторизация откроется в браузере.");
+        u.colored_label(self.pref.theme.a(), &self.note);
     }
 
     fn prefs(&mut self, u: &mut Ui) {
         u.heading("Звук и устройства");
         self.sound(u);
         u.colored_label(
-            SOFT,
+            self.pref.theme.sub(),
             "Смена качества переподключит плеер и прервёт текущий трек на ПК.",
         );
         if u.button("Применить и переподключить").clicked() {
@@ -483,237 +467,18 @@ impl Deck {
             self.send(Job::Logout)
         }
     }
-    fn transport(&mut self, u: &mut Ui) {
-        let playing = self.now["is_playing"] == true;
-        let levels = meter::take();
-        if !self.mini && levels != [0., 0.] {
-            u.ctx().request_repaint_after(Duration::from_millis(55));
-            let rect = u.available_rect_before_wrap();
-            for (i, level) in levels.iter().enumerate() {
-                let a = rect.right_top() + vec2(-115., 8. + 8. * i as f32);
-                u.painter().rect_filled(
-                    e::Rect::from_min_size(a, vec2(110. * level.sqrt(), 4.)),
-                    2.,
-                    MINT,
-                );
-            }
-        }
-        let dur = self.now["item"]["duration_ms"].as_u64().unwrap_or(0);
-        let different = !self.now.is_null()
-            && !self.target.is_empty()
-            && self.target != text(&self.now["device"]["id"]);
-        let title = if different {
-            "Выбран другой выход"
-        } else {
-            self.now["item"]["name"].as_str().unwrap_or("Выбери трек")
-        };
-        u.horizontal(|u| {
-            if !self.mini && !different {
-                self.art.show(u, &self.now["item"], 32.);
-            }
-            if u.button(if self.mini {
-                "Развернуть"
-            } else {
-                "Мини"
-            })
-            .clicked()
-            {
-                self.mini = !self.mini;
-                let c = u.ctx();
-                c.send_viewport_cmd(VC::MinInnerSize(if self.mini {
-                    vec2(520., 160.)
-                } else {
-                    vec2(820., 610.)
-                }));
-                c.send_viewport_cmd(VC::InnerSize(if self.mini {
-                    vec2(570., 165.)
-                } else {
-                    vec2(1100., 730.)
-                }));
-                c.send_viewport_cmd(VC::WindowLevel(if self.mini {
-                    e::WindowLevel::AlwaysOnTop
-                } else {
-                    e::WindowLevel::Normal
-                }));
-            }
-            u.add(
-                e::Label::new(
-                    T::new(format!(
-                        "{}    {}",
-                        title,
-                        if different {
-                            String::new()
-                        } else {
-                            by(&self.now["item"])
-                        }
-                    ))
-                    .strong()
-                    .color(MINT),
-                )
-                .truncate(),
-            );
-        });
-        u.horizontal(|u| {
-            if u.button("Назад").clicked() {
-                self.play("previous", V::Null)
-            }
-            if u.add(
-                e::Button::new(
-                    T::new(if playing && !different {
-                        "Пауза"
-                    } else {
-                        "Играть"
-                    })
-                    .color(BG)
-                    .strong(),
-                )
-                .fill(MINT),
-            )
-            .clicked()
-            {
-                self.play(
-                    if playing && !different {
-                        "pause"
-                    } else {
-                        "play"
-                    },
-                    V::Null,
-                )
-            }
-            if u.button("Далее").clicked() {
-                self.play("next", V::Null)
-            }
-            if !self.mini {
-                let shuffle = self.now["shuffle_state"] == true;
-                if u.selectable_label(shuffle, "Случайно").clicked() {
-                    self.play(&format!("shuffle?state={}", !shuffle), V::Null)
-                }
-                let (label, next) = match text(&self.now["repeat_state"]) {
-                    "context" => ("Повтор всех", "track"),
-                    "track" => ("Повтор трека", "off"),
-                    _ => ("Повтор выкл.", "context"),
-                };
-                if u.button(label).clicked() {
-                    self.play(&format!("repeat?state={next}"), V::Null)
-                }
-            }
-            u.label("Звук");
-            let r = u.add(e::Slider::new(&mut self.vol, 0..=100).suffix("%"));
-            if r.drag_stopped() || r.changed() && !r.dragged() {
-                self.play(&format!("volume?volume_percent={}", self.vol), V::Null)
-            }
-        });
-        u.horizontal(|u| {
-            let mut pos = if different {
-                0
-            } else {
-                (self.progress
-                    + if playing {
-                        self.seen.elapsed().as_millis() as u64
-                    } else {
-                        0
-                    })
-                .min(dur)
-            };
-            u.label(clock(pos));
-            u.spacing_mut().slider_width = (u.available_width() - 70.).max(80.);
-            let r = u.add_enabled(
-                dur > 0 && !different,
-                e::Slider::new(&mut pos, 0..=dur.max(1)).show_value(false),
-            );
-            if r.changed() {
-                self.progress = pos;
-                self.seen = Instant::now()
-            }
-            if r.drag_stopped() || r.changed() && !r.dragged() {
-                self.play(&format!("seek?position_ms={pos}"), V::Null)
-            }
-            u.label(clock(dur));
-        });
-    }
     fn browser(&mut self, u: &mut Ui) {
-        let kinds = [
-            ("Треки", "track"),
-            ("Артисты", "artist"),
-            ("Альбомы", "album"),
-            ("Плейлисты", "playlist"),
-            ("Подкасты", "show"),
-            ("Эпизоды", "episode"),
-        ];
-        u.horizontal(|u| {
-            let input = u.add(
-                e::TextEdit::singleline(&mut self.query)
-                    .desired_width((u.available_width() - 250.).max(130.))
-                    .hint_text("Найти в Spotify"),
-            );
-            e::ComboBox::from_id_salt("type")
-                .selected_text(kinds[self.kind].0)
-                .show_ui(u, |u| {
-                    for (i, k) in kinds.iter().enumerate() {
-                        u.selectable_value(&mut self.kind, i, k.0);
-                    }
-                });
-            if (u.button("Найти").clicked()
-                || input.lost_focus() && u.input(|i| i.key_pressed(e::Key::Enter)))
-                && !self.query.trim().is_empty()
-            {
-                self.page(
-                    "Результаты",
-                    &format!(
-                        "search?q={}&type={}&limit=10",
-                        enc(self.query.trim()),
-                        kinds[self.kind].1
-                    ),
-                )
-            }
-        });
-        u.horizontal(|u| {
-            if !self.back.is_empty() && u.button("<").clicked() {
-                let (t, p) = self.back.pop().unwrap();
-                self.page(&t, &p);
-                self.back.pop();
-            }
-            if let Some(p) = self.next.clone() {
-                if u.button("Дальше >").clicked() {
-                    self.page(&self.title.clone(), &p)
-                }
-            }
-            u.add(e::Label::new(T::new(&self.title).size(24.).strong()).truncate());
-        });
         if self.path == HOME {
-            let width = (u.available_width() - 22.) / 3.;
-            let mut links = vec![
-                ("Любимые треки".to_string(), LIKES.to_string()),
-                ("Мой топ".into(), "me/top/tracks?limit=40".into()),
-                ("Альбомы".into(), "me/albums?limit=40".into()),
-            ];
-            for v in self.lists.iter().take(3) {
-                links.push((
-                    text(&v["name"]).to_string(),
-                    format!("playlists/{}/items?limit=40", text(&v["id"])),
-                ))
-            }
-            for row in links.chunks(3) {
-                u.horizontal(|u| {
-                    for (i, (name, path)) in row.iter().enumerate() {
-                        let color = [
-                            C::from_rgb(39, 77, 73),
-                            C::from_rgb(57, 53, 87),
-                            C::from_rgb(66, 49, 62),
-                        ][i];
-                        if u.add_sized(
-                            [width, 42.],
-                            e::Button::new(T::new(name).strong()).fill(color).truncate(),
-                        )
-                        .clicked()
-                        {
-                            self.page(name, path)
-                        }
+            self.home(u)
+        } else {
+            u.horizontal(|u| {
+                if let Some(p) = self.next.clone() {
+                    if u.button("Дальше →").clicked() {
+                        self.page(&self.title.clone(), &p)
                     }
-                });
-            }
-            u.add_space(5.);
-            u.heading("Недавно слушали");
+                }
+                u.add(e::Label::new(bold(&self.title, 26.)).truncate());
+            });
         }
         if self.path.starts_with("me/playlists") {
             u.horizontal(|u| {
@@ -741,7 +506,7 @@ impl Deck {
             }
         }
         if self.rows.is_empty() && self.note.is_empty() {
-            u.colored_label(SOFT, "Здесь пока пусто");
+            u.colored_label(self.pref.theme.sub(), "Здесь пока пусто");
         }
         e::ScrollArea::vertical()
             .id_salt(&self.path)
@@ -778,23 +543,26 @@ impl Deck {
                                     self.page(name, &path)
                                 }
                             }
-                            let width = (u.available_width() - 210.).max(80.);
+                            let width = (u.available_width() - 166.).max(80.);
                             u.allocate_ui_with_layout(
                                 vec2(width, 48.),
                                 e::Layout::top_down(e::Align::Min),
                                 |u| {
+                                    u.set_width(width);
                                     u.spacing_mut().item_spacing.y = 3.;
                                     u.add(
                                         e::Label::new(T::new(name).strong().color(if active {
-                                            MINT
+                                            self.pref.theme.a()
                                         } else {
-                                            C::WHITE
+                                            self.pref.theme.fg()
                                         }))
                                         .truncate(),
                                     );
                                     u.add(
-                                        e::Label::new(T::new(by(&v)).size(14.).color(SOFT))
-                                            .truncate(),
+                                        e::Label::new(
+                                            T::new(by(&v)).size(14.).color(self.pref.theme.sub()),
+                                        )
+                                        .truncate(),
                                     );
                                 },
                             );
@@ -856,138 +624,15 @@ impl Deck {
     }
 }
 
-impl eframe::App for Deck {
-    fn update(&mut self, c: &e::Context, _: &mut eframe::Frame) {
-        self.events();
-        c.request_repaint_after(Duration::from_millis(if self.busy { 200 } else { 500 }));
-        let panel = || e::Frame::new().fill(CARD).inner_margin(15);
-        if !self.ready {
-            e::CentralPanel::default().show(c, |u| {
-                let width = u.available_width();
-                u.add_space(((u.available_height() - 510.) / 2.).max(0.));
-                u.horizontal_top(|u| {
-                    u.add_space(((width - 845.) / 2.).max(0.));
-                    u.allocate_ui_with_layout(
-                        vec2(290., 490.),
-                        e::Layout::top_down(e::Align::Center),
-                        |u| {
-                            u.add_space(48.);
-                            vinyl(u);
-                            u.add_space(14.);
-                            u.heading(T::new("PulseDeck").size(39.).color(MINT));
-                            u.label(
-                                T::new("SPOTIFY PREMIUM   /   WINDOWS")
-                                    .size(13.)
-                                    .color(SOFT),
-                            );
-                        },
-                    );
-                    u.add_space(18.);
-                    e::Frame::new()
-                        .fill(CARD)
-                        .corner_radius(18.)
-                        .inner_margin(24)
-                        .show(u, |u| {
-                            u.set_width((width - 395.).clamp(390., 455.));
-                            u.vertical(|u| self.login(u));
-                        });
-                });
-            });
-            return;
-        }
-        if self.mini {
-            e::CentralPanel::default()
-                .frame(panel())
-                .show(c, |u| self.transport(u));
-            return;
-        }
-        e::TopBottomPanel::bottom("transport")
-            .frame(panel())
-            .show(c, |u| self.transport(u));
-        e::SidePanel::left("side")
-            .resizable(false)
-            .exact_width(199.)
-            .frame(panel())
-            .show(c, |u| {
-                u.heading(T::new("PulseDeck").color(MINT).size(27.));
-                u.colored_label(SOFT, "SPOTIFY   /   PREMIUM");
-                u.add_space(13.);
-                for (t, p) in [
-                    ("Главная", HOME),
-                    ("Любимые треки", LIKES),
-                    ("Плейлисты", "me/playlists?limit=40"),
-                    ("Альбомы", "me/albums?limit=40"),
-                    ("Подкасты", "me/shows?limit=40"),
-                    ("Мой топ", "me/top/tracks?limit=40"),
-                    ("Очередь", "me/player/queue"),
-                ] {
-                    if u.add_sized(
-                        [169., 32.],
-                        e::Button::new(t).selected(!self.settings && self.path == p),
-                    )
-                    .clicked()
-                    {
-                        self.page(t, p)
-                    }
-                }
-                u.separator();
-                if u.button("Звук и устройства").clicked() {
-                    self.settings = true;
-                    self.send(Job::Devices)
-                }
-                u.colored_label(MINT, &self.audio);
-                u.add(
-                    e::Label::new(T::new(text(&self.now["device"]["name"])).color(SOFT)).truncate(),
-                );
-                if u.available_height() > 52. && !self.lists.is_empty() {
-                    u.separator();
-                    u.label(T::new("МОИ ПЛЕЙЛИСТЫ").size(12.).color(SOFT));
-                    e::ScrollArea::vertical().id_salt("mylists").show(u, |u| {
-                        for i in 0..self.lists.len() {
-                            let v = &self.lists[i];
-                            let name = text(&v["name"]).to_owned();
-                            let path = format!("playlists/{}/items?limit=40", text(&v["id"]));
-                            if u.add(e::Button::new(&name).frame(false).truncate())
-                                .clicked()
-                            {
-                                self.page(&name, &path)
-                            }
-                        }
-                    });
-                }
-            });
-        e::CentralPanel::default()
-            .frame(e::Frame::new().fill(BG).inner_margin(20))
-            .show(c, |u| {
-                if !self.note.is_empty() {
-                    u.horizontal_wrapped(|u| {
-                        if u.small_button("×").clicked() {
-                            self.note.clear()
-                        }
-                        u.colored_label(MINT, &self.note);
-                    });
-                }
-                if self.settings {
-                    e::ScrollArea::vertical().show(u, |u| self.prefs(u));
-                } else {
-                    self.browser(u)
-                }
-            });
-    }
-}
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: e::ViewportBuilder::default()
             .with_icon(icon())
-            .with_inner_size([1100., 730.])
-            .with_min_inner_size([820., 610.]),
+            .with_inner_size([1380., 810.])
+            .with_min_inner_size([920., 630.]),
         ..Default::default()
     };
-    eframe::run_native(
-        "PulseDeck",
-        opts,
-        Box::new(|cc| Ok(Box::new(Deck::new(cc)))),
-    )
+    eframe::run_native(NAME, opts, Box::new(|cc| Ok(Box::new(Deck::new(cc)))))
 }
 #[cfg(test)]
 mod tests {

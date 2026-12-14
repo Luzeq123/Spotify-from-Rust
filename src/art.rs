@@ -36,7 +36,7 @@ fn fetch(client: &reqwest::blocking::Client, link: &str) -> Option<e::ColorImage
     limits.max_image_width = Some(2048);
     limits.max_image_height = Some(2048);
     reader.limits(limits);
-    let pic = reader.decode().ok()?.thumbnail(96, 96).to_rgba8();
+    let pic = reader.decode().ok()?.thumbnail(384, 384).to_rgba8();
     Some(e::ColorImage::from_rgba_unmultiplied(
         [pic.width() as usize, pic.height() as usize],
         pic.as_raw(),
@@ -85,7 +85,7 @@ impl Art {
             .as_array()
             .or_else(|| item["album"]["images"].as_array());
         let link = images
-            .and_then(|a| a.last())
+            .and_then(|a| if size > 100. { a.first() } else { a.last() })
             .and_then(|i| i["url"].as_str())
             .unwrap_or("");
         let (r, _) = u.allocate_exact_size(e::Vec2::splat(size), e::Sense::hover());
@@ -97,12 +97,14 @@ impl Art {
                 e::Color32::WHITE,
             );
         } else {
-            u.painter()
-                .rect_filled(r, 5., e::Color32::from_rgb(39, 59, 64));
-            u.painter().circle_stroke(
+            let fg = u.visuals().text_color();
+            u.painter().rect_filled(r, 5., fg.gamma_multiply(0.10));
+            u.painter().text(
                 r.center(),
-                size * 0.29,
-                e::Stroke::new(1.5_f32, super::MINT),
+                e::Align2::CENTER_CENTER,
+                "\u{e8d6}",
+                super::look::font("glyph", size * 0.42),
+                fg.gamma_multiply(0.65),
             );
             if !link.is_empty()
                 && !self.pending.contains(link)

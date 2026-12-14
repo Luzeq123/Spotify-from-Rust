@@ -76,7 +76,7 @@ async fn start(token: String, q: u16, norm: bool) -> R<Local> {
         Box::new(crate::meter::Meter(backend(None, AudioFormat::default())))
     });
     let cfg = ConnectConfig {
-        name: "PulseDeck".into(),
+        name: crate::NAME.into(),
         device_type: DeviceType::Computer,
         ..Default::default()
     };
