@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
+mod art;
 mod auth;
+const HOME: &str = "me/player/recently-played?limit=40";
+const LISTS: &str = "me/playlists?limit=40";
 mod meter;
 fn vinyl(u: &mut Ui) {
     let (r, _) = u.allocate_exact_size(vec2(250., 250.), e::Sense::hover());
@@ -166,6 +169,8 @@ struct Deck {
     kind: usize,
     title: String,
     path: String,
+    art: art::Art,
+    lists: Vec<V>,
     rows: Vec<V>,
     now: V,
     devices: Vec<V>,
@@ -228,6 +233,8 @@ impl Deck {
             kind: 0,
             title: "Любимые треки".into(),
             path: LIKES.into(),
+            art: art::Art::new(),
+            lists: vec![],
             rows: vec![],
             now: V::Null,
             devices: vec![],
@@ -276,7 +283,9 @@ impl Deck {
                     self.note.clear();
                     if ok {
                         self.pref.save();
-                        self.page("Любимые треки", LIKES);
+                        self.page("Главная", HOME);
+                        self.back.clear();
+                        self.send(Job::Page("Плейлисты".into(), LISTS.into()));
                         self.send(Job::Devices)
                     } else {
                         if was_ready {
@@ -285,6 +294,8 @@ impl Deck {
                         self.pref.save();
                         self.now = V::Null;
                         self.devices.clear();
+                        self.lists.clear();
+                        self.art = art::Art::new();
                         self.rows.clear();
                         self.back.clear();
                         self.target.clear();
@@ -296,6 +307,9 @@ impl Deck {
                     }
                 }
                 Msg::Page(t, p, v) => {
+                    if p == LISTS {
+                        self.lists = items(&v);
+                    }
                     if self.path == p {
                         self.title = t;
                         self.rows = items(&v);
@@ -494,6 +508,9 @@ impl Deck {
             self.now["item"]["name"].as_str().unwrap_or("Выбери трек")
         };
         u.horizontal(|u| {
+            if !self.mini && !different {
+                self.art.show(u, &self.now["item"], 32.);
+            }
             if u.button(if self.mini {
                 "Развернуть"
             } else {
@@ -663,6 +680,41 @@ impl Deck {
             }
             u.add(e::Label::new(T::new(&self.title).size(24.).strong()).truncate());
         });
+        if self.path == HOME {
+            let width = (u.available_width() - 22.) / 3.;
+            let mut links = vec![
+                ("Любимые треки".to_string(), LIKES.to_string()),
+                ("Мой топ".into(), "me/top/tracks?limit=40".into()),
+                ("Альбомы".into(), "me/albums?limit=40".into()),
+            ];
+            for v in self.lists.iter().take(3) {
+                links.push((
+                    text(&v["name"]).to_string(),
+                    format!("playlists/{}/items?limit=40", text(&v["id"])),
+                ))
+            }
+            for row in links.chunks(3) {
+                u.horizontal(|u| {
+                    for (i, (name, path)) in row.iter().enumerate() {
+                        let color = [
+                            C::from_rgb(39, 77, 73),
+                            C::from_rgb(57, 53, 87),
+                            C::from_rgb(66, 49, 62),
+                        ][i];
+                        if u.add_sized(
+                            [width, 42.],
+                            e::Button::new(T::new(name).strong()).fill(color).truncate(),
+                        )
+                        .clicked()
+                        {
+                            self.page(name, path)
+                        }
+                    }
+                });
+            }
+            u.add_space(5.);
+            u.heading("Недавно слушали");
+        }
         if self.path.starts_with("me/playlists") {
             u.horizontal(|u| {
                 u.add(
@@ -706,6 +758,7 @@ impl Deck {
                         vec2(u.available_width(), 52.),
                         e::Layout::left_to_right(e::Align::Center),
                         |u| {
+                            self.art.show(u, &v, 42.);
                             let playable = matches!(kind, "track" | "episode");
                             if u.button(if playable { "▶" } else { "→" }).clicked() {
                                 if playable {
@@ -836,7 +889,7 @@ impl eframe::App for Deck {
                         .inner_margin(24)
                         .show(u, |u| {
                             u.set_width((width - 395.).clamp(390., 455.));
-                            self.login(u);
+                            u.vertical(|u| self.login(u));
                         });
                 });
             });
@@ -860,12 +913,12 @@ impl eframe::App for Deck {
                 u.colored_label(SOFT, "SPOTIFY   /   PREMIUM");
                 u.add_space(13.);
                 for (t, p) in [
+                    ("Главная", HOME),
                     ("Любимые треки", LIKES),
                     ("Плейлисты", "me/playlists?limit=40"),
                     ("Альбомы", "me/albums?limit=40"),
                     ("Подкасты", "me/shows?limit=40"),
                     ("Мой топ", "me/top/tracks?limit=40"),
-                    ("История", "me/player/recently-played?limit=40"),
                     ("Очередь", "me/player/queue"),
                 ] {
                     if u.add_sized(
@@ -886,6 +939,22 @@ impl eframe::App for Deck {
                 u.add(
                     e::Label::new(T::new(text(&self.now["device"]["name"])).color(SOFT)).truncate(),
                 );
+                if u.available_height() > 52. && !self.lists.is_empty() {
+                    u.separator();
+                    u.label(T::new("МОИ ПЛЕЙЛИСТЫ").size(12.).color(SOFT));
+                    e::ScrollArea::vertical().id_salt("mylists").show(u, |u| {
+                        for i in 0..self.lists.len() {
+                            let v = &self.lists[i];
+                            let name = text(&v["name"]).to_owned();
+                            let path = format!("playlists/{}/items?limit=40", text(&v["id"]));
+                            if u.add(e::Button::new(&name).frame(false).truncate())
+                                .clicked()
+                            {
+                                self.page(&name, &path)
+                            }
+                        }
+                    });
+                }
             });
         e::CentralPanel::default()
             .frame(e::Frame::new().fill(BG).inner_margin(20))
