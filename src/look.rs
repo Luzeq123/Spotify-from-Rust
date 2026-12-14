@@ -11,6 +11,54 @@ pub fn icon() -> e::IconData {
         rgba: a.into_raw(),
     }
 }
+fn local_fonts(f: &mut e::FontDefinitions) -> usize {
+    use std::io::Read;
+    let bold = FontFamily::Name("bold".into());
+    let title = FontFamily::Name("title".into());
+    f.families.insert(title.clone(), f.families[&bold].clone());
+    let Some(root) = std::env::var_os("APPDATA") else {
+        return 0;
+    };
+    let Ok(file) = fs::File::open(std::path::PathBuf::from(root).join("Spotify/Apps/xpui.spa"))
+    else {
+        return 0;
+    };
+    let Ok(mut zip) = zip::ZipArchive::new(file) else {
+        return 0;
+    };
+    let mut count = 0;
+    for (family, face, weight) in [
+        (FontFamily::Proportional, "SpotifyMixUI", "Regular"),
+        (bold, "SpotifyMixUI", "Bold"),
+        (title, "SpotifyMixUITitle", "Extrabold"),
+    ] {
+        for subset in ["Cyrl-", ""] {
+            let key = format!("fonts/{face}-{subset}{weight}.woff2");
+            let Ok(entry) = zip.by_name(&key) else {
+                continue;
+            };
+            let mut data = vec![];
+            if entry.take(2_000_000).read_to_end(&mut data).is_err() {
+                continue;
+            }
+            if let Ok(bytes) = woff2_patched::convert_woff2_to_ttf(&mut &data[..]) {
+                f.font_data
+                    .insert(key.clone(), e::FontData::from_owned(bytes).into());
+                f.families.get_mut(&family).unwrap().insert(0, key);
+                count += 1;
+            }
+        }
+    }
+    count
+}
+#[test]
+fn local_typography() {
+    let mut f = e::FontDefinitions::default();
+    f.families.insert(FontFamily::Name("bold".into()), vec![]);
+    let n = local_fonts(&mut f);
+    println!("Loaded {n} local faces");
+    assert!(n <= 6);
+}
 pub fn fonts(c: &e::Context) {
     let mut f = e::FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into()))
@@ -35,10 +83,11 @@ pub fn fonts(c: &e::Context) {
             list,
         );
     }
+    local_fonts(&mut f);
     c.set_fonts(f);
 }
 pub fn bold(s: impl Into<String>, size: f32) -> T {
-    T::new(s).font(font("bold", size))
+    T::new(s).font(font(if size >= 21. { "title" } else { "bold" }, size))
 }
 pub fn font(name: &str, size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(name.into()))
@@ -158,16 +207,40 @@ pub fn button(u: &mut Ui, code: char, tip: &str, size: f32, color: C, bg: C) -> 
             if hover { blend(bg, ink(bg), 0.12) } else { bg },
         );
     }
-    u.painter().text(
-        r.center(),
-        Align2::CENTER_CENTER,
-        code,
-        font(
-            "glyph",
-            if size > 32. { 19. } else { 16. } + if hover { 1. } else { 0. },
-        ),
-        color,
-    );
+    if code == '\u{e768}' || code == '\u{e769}' {
+        let a = r.center();
+        let h = size * 0.215;
+        if code == '\u{e768}' {
+            u.painter().add(e::Shape::convex_polygon(
+                vec![
+                    a + vec2(-h * 0.7, -h),
+                    a + vec2(h, 0.),
+                    a + vec2(-h * 0.7, h),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        } else {
+            for dx in [-0.5, 0.5] {
+                u.painter().rect_filled(
+                    Rect::from_center_size(a + vec2(dx * h, 0.), vec2(h * 0.56, h * 2.)),
+                    1.,
+                    color,
+                );
+            }
+        }
+    } else {
+        u.painter().text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            code,
+            font(
+                "glyph",
+                if size > 32. { 19. } else { 16. } + if hover { 1. } else { 0. },
+            ),
+            color,
+        );
+    }
     response
         .on_hover_text(tip)
         .on_hover_cursor(e::CursorIcon::PointingHand)

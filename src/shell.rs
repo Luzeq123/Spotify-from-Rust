@@ -2,136 +2,57 @@ use super::*;
 use e::{Align, Frame, Layout, Vec2};
 const NONE: C = C::TRANSPARENT;
 impl Deck {
-    fn header(&mut self, u: &mut Ui) {
-        let t = self.pref.theme;
-        let fg = ink(t.b());
-        let chip = blend(t.b(), fg, 0.12);
-        u.horizontal_centered(|u| {
-            u.image((self.logo.id(), Vec2::splat(31.)));
-            if button(u, '\u{e76b}', "Назад", 28., fg, NONE) {
-                if self.settings {
-                    self.settings = false
-                } else if let Some((title, path)) = self.back.pop() {
-                    self.page(&title, &path);
-                    self.back.pop();
-                }
-            }
-            if !self.ready {
-                u.label(bold(NAME, 17.).color(fg));
-            } else {
-                let w = (u.available_width() - 252.).clamp(345., 486.);
-                u.add_space(((u.available_width() - w) / 2. - 120.).max(0.));
-                if button(u, '\u{e80f}', "Главная", 45., fg, chip) {
-                    self.page("Главная", HOME)
-                }
-                Frame::new()
-                    .fill(chip)
-                    .corner_radius(24.)
-                    .inner_margin(e::Margin::symmetric(10, 6))
-                    .show(u, |u| {
-                        let kinds = [
-                            ("Треки", "track"),
-                            ("Артисты", "artist"),
-                            ("Альбомы", "album"),
-                            ("Плейлисты", "playlist"),
-                            ("Подкасты", "show"),
-                            ("Эпизоды", "episode"),
-                        ];
-                        u.set_height(32.);
-                        let go = button(u, '\u{e721}', "Искать", 30., fg, NONE);
-                        let q = u.add(
-                            e::TextEdit::singleline(&mut self.query)
-                                .desired_width(w - 186.)
-                                .frame(false)
-                                .text_color(fg)
-                                .hint_text(T::new("Что хочешь включить?").color(blend(
-                                    fg,
-                                    t.b(),
-                                    0.3,
-                                ))),
-                        );
-                        u.separator();
-                        e::ComboBox::from_id_salt("type")
-                            .width(95.)
-                            .selected_text(kinds[self.kind].0)
-                            .show_ui(u, |u| {
-                                for (i, k) in kinds.iter().enumerate() {
-                                    u.selectable_value(&mut self.kind, i, k.0);
-                                }
-                            });
-                        if (go || q.lost_focus() && u.input(|i| i.key_pressed(e::Key::Enter)))
-                            && !self.query.trim().is_empty()
-                        {
-                            self.page(
-                                "Результаты",
-                                &format!(
-                                    "search?q={}&type={}&limit=10",
-                                    enc(self.query.trim()),
-                                    kinds[self.kind].1
-                                ),
-                            )
-                        }
-                    });
-            }
-            u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                if button(u, '\u{e713}', "Настройки", 36., fg, chip) {
-                    self.settings = !self.settings;
-                    if self.ready && self.settings {
-                        self.send(Job::Devices)
-                    }
-                }
-                if button(u, '\u{e790}', "Цветовая тема", 32., fg, NONE) {
-                    self.settings = true
-                }
-                if self.ready
-                    && button(
-                        u,
-                        '\u{e8a7}',
-                        "Сейчас играет",
-                        32.,
-                        if self.detail { t.a() } else { fg },
-                        NONE,
-                    )
-                {
-                    self.detail = !self.detail
-                }
-            });
-        });
-    }
     fn library(&mut self, u: &mut Ui) {
         let t = self.pref.theme;
+        u.spacing_mut().item_spacing = vec2(12., 16.);
+        u.add_space(1.);
         u.horizontal(|u| {
             u.label(bold("Моя медиатека", 16.));
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                if u.button(bold("+  Создать", 13.)).clicked() {
+                if button(u, '\u{e740}', "Развернуть медиатеку", 32., t.sub(), NONE)
+                {
+                    self.detail = !self.detail
+                }
+                if u.add(e::Button::new(bold("+  Создать", 14.)).min_size(vec2(110., 36.)))
+                    .clicked()
+                {
                     self.page("Плейлисты", LISTS)
                 }
             });
         });
-        u.add_space(6.);
+        u.spacing_mut().item_spacing.x = 8.;
         u.horizontal_wrapped(|u| {
             for (name, path) in [
                 ("Плейлисты", LISTS),
+                ("Исполнители", "@artists"),
                 ("Альбомы", "me/albums?limit=40"),
-                ("Шоу", "me/shows?limit=40"),
             ] {
-                if u.button(T::new(name).size(13.)).clicked() {
-                    self.page(name, path)
+                if u.button(T::new(name).size(14.)).clicked() {
+                    self.desktop.artists_only = path == "@artists" && !self.desktop.artists_only;
+                    if path != "@artists" {
+                        self.page(name, path)
+                    }
                 }
             }
         });
         u.horizontal(|u| {
-            u.add(
-                e::TextEdit::singleline(&mut self.filter)
-                    .frame(false)
-                    .desired_width(131.)
-                    .hint_text("Поиск в медиатеке"),
-            );
+            if button(u, '\u{e721}', "Искать в медиатеке", 28., t.sub(), NONE) {
+                self.desktop.library_search = !self.desktop.library_search;
+                self.filter.clear()
+            }
+            if self.desktop.library_search {
+                u.add(
+                    e::TextEdit::singleline(&mut self.filter)
+                        .frame(false)
+                        .desired_width(131.)
+                        .hint_text("Поиск в медиатеке"),
+                );
+            }
             u.with_layout(Layout::right_to_left(Align::Center), |u| {
                 if u.small_button(if self.sort {
                     "А — Я"
                 } else {
-                    "Недавние"
+                    "Недавние   ☰"
                 })
                 .clicked()
                 {
@@ -151,10 +72,25 @@ impl Deck {
                     )
                 })
                 .collect();
+            if !self.desktop.artists_only {
+                entries.insert(0, ("Любимые треки".into(), LIKES.into(), V::Null));
+            } else {
+                entries.clear();
+            }
+            for (i, v) in self.desktop.artists.iter().enumerate() {
+                entries.insert(
+                    (i * 2 + 1).min(entries.len()),
+                    (
+                        text(&v["name"]).to_string(),
+                        format!("artists/{}/albums?limit=30", text(&v["id"])),
+                        v.clone(),
+                    ),
+                );
+            }
             if self.sort {
                 entries.sort_by_key(|v| v.0.to_lowercase());
             }
-            entries.insert(0, ("Любимые треки".into(), LIKES.into(), V::Null));
+            u.spacing_mut().item_spacing.x = 12.;
             for (name, path, v) in entries {
                 if !name.to_lowercase().contains(&self.filter.to_lowercase()) {
                     continue;
@@ -170,21 +106,28 @@ impl Deck {
                             u.set_width((u.available_width() - 4.).max(90.));
                             u.spacing_mut().item_spacing.y = 4.;
                             u.add(
-                                e::Label::new(bold(&name, 15.).color(if self.path == path {
-                                    t.a()
-                                } else {
-                                    t.fg()
-                                }))
+                                e::Label::new(
+                                    T::new(&name).size(16.).color(if self.path == path {
+                                        t.a()
+                                    } else {
+                                        t.fg()
+                                    }),
+                                )
                                 .truncate(),
                             );
                             u.add(
                                 e::Label::new(
                                     T::new(if v.is_null() {
-                                        "Плейлист".into()
+                                        format!(
+                                            "Плейлист • {}",
+                                            text(&self.desktop.profile["display_name"])
+                                        )
+                                    } else if v["type"] == "artist" {
+                                        "Исполнитель".into()
                                     } else {
                                         format!("Плейлист  ·  {}", by(&v))
                                     })
-                                    .size(13.)
+                                    .size(14.)
                                     .color(t.sub()),
                                 )
                                 .truncate(),
@@ -202,6 +145,39 @@ impl Deck {
     }
     pub(super) fn home(&mut self, u: &mut Ui) {
         let t = self.pref.theme;
+        if let Some(item) = self.rows.first().cloned() {
+            let w = u.available_width();
+            Frame::new()
+                .fill(blend(t.p(), C::BLACK, 0.22))
+                .corner_radius(8.)
+                .show(u, |u| {
+                    u.horizontal(|u| {
+                        u.set_width(w);
+                        self.art.show(u, &item, 160.);
+                        u.add_space(6.);
+                        u.vertical(|u| {
+                            u.set_width((w - 200.).max(105.));
+                            u.add_space(14.);
+                            u.add(
+                                e::Label::new(T::new(by(&item)).size(14.).color(t.sub()))
+                                    .truncate(),
+                            );
+                            u.add_space(14.);
+                            u.add(e::Label::new(bold(text(&item["name"]), 22.)).truncate());
+                            u.add_space(24.);
+                            if u.add(
+                                e::Button::new(bold("Слушать снова", 14.).color(t.p()))
+                                    .fill(t.fg()),
+                            )
+                            .clicked()
+                            {
+                                self.play("play", json!({"uris":[item["uri"]]}))
+                            }
+                        });
+                    });
+                });
+            u.add_space(36.);
+        }
         u.horizontal(|u| {
             for (name, path) in [
                 ("Все", HOME),
@@ -224,6 +200,7 @@ impl Deck {
                 }
             }
         });
+        u.add_space(8.);
         let width = (u.available_width() - 9.) / 2.;
         let mut links = vec![("Любимые треки".to_string(), LIKES.to_string(), V::Null)];
         links.extend(self.lists.iter().take(7).map(|v| {
@@ -233,7 +210,24 @@ impl Deck {
                 v.clone(),
             )
         }));
+        for (i, v) in self
+            .desktop
+            .artists
+            .iter()
+            .take(8 - links.len())
+            .enumerate()
+        {
+            links.insert(
+                (i * 2 + 1).min(links.len()),
+                (
+                    text(&v["name"]).to_string(),
+                    format!("artists/{}/albums?limit=30", text(&v["id"])),
+                    v.clone(),
+                ),
+            );
+        }
         for pair in links.chunks(2) {
+            u.add_space(8.);
             u.horizontal(|u| {
                 for (name, path, v) in pair {
                     let r = Frame::new()
@@ -263,21 +257,27 @@ impl Deck {
                 }
             });
         }
-        u.add_space(9.);
+        u.add_space(48.);
         u.horizontal(|u| {
             u.label(bold("Недавно слушали", 23.));
-            if let Some(next) = self.next.clone() {
-                if u.button("Дальше →").clicked() {
-                    self.page("История", &next)
-                }
-            }
         });
     }
     fn details(&mut self, u: &mut Ui) {
         let t = self.pref.theme;
         let v = &self.now["item"].clone();
-        u.label(bold("Сейчас играет", 16.));
-        u.add_space(6.);
+        u.horizontal(|u| {
+            if button(u, '\u{e89f}', "Скрыть панель", 28., t.sub(), NONE) {
+                self.detail = false
+            }
+            u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                if button(u, '\u{e72d}', "Скопировать ссылку", 28., t.sub(), NONE)
+                {
+                    u.ctx()
+                        .copy_text(format!("https://open.spotify.com/track/{}", text(&v["id"])))
+                }
+            });
+        });
+        u.add_space(11.);
         if v.is_null() {
             u.colored_label(
                 t.sub(),
@@ -285,8 +285,8 @@ impl Deck {
             );
             return;
         }
-        self.art.show(u, v, u.available_width());
-        u.add_space(5.);
+        self.art.show(u, v, u.available_width().min(386.));
+        u.add_space(8.);
         u.label(bold(text(&v["name"]), 24.));
         u.colored_label(t.sub(), by(v));
         u.separator();
@@ -306,7 +306,7 @@ impl Deck {
             }
         }
         if u.button("Открыть очередь").clicked() {
-            self.page("Очередь", "me/player/queue")
+            self.side_page(false)
         }
     }
     fn bottom(&mut self, u: &mut Ui) {
@@ -363,7 +363,7 @@ impl Deck {
             u.allocate_ui_with_layout(vec2(center, 68.), Layout::top_down(Align::Center), |u| {
                 u.spacing_mut().item_spacing.y = 3.;
                 u.horizontal(|u| {
-                    u.add_space((center - 208.) / 2.);
+                    u.add_space((center - 176.) / 2.);
                     let shuffle = self.now["shuffle_state"] == true;
                     if button(
                         u,
@@ -421,8 +421,10 @@ impl Deck {
                         })
                     .min(dur);
                     let before = pos;
+                    let bar_width = (center - 96.).clamp(80., 520.);
+                    u.add_space(((center - 96. - bar_width) / 2.).max(0.));
                     u.label(T::new(clock(pos)).size(12.).color(low));
-                    if bar(u, &mut pos, dur, (center - 96.).max(80.), fg, t.a()) && dur > 0 {
+                    if bar(u, &mut pos, dur, bar_width, fg, t.a()) && dur > 0 {
                         self.play(&format!("seek?position_ms={pos}"), V::Null)
                     }
                     if pos != before {
@@ -435,6 +437,16 @@ impl Deck {
             if !self.mini {
                 u.with_layout(Layout::right_to_left(Align::Center), |u| {
                     u.spacing_mut().item_spacing.x = 6.;
+                    if !self.detail && button(u, '\u{e89f}', "Сейчас играет", 25., low, NONE)
+                    {
+                        self.detail = true
+                    }
+                    if button(u, '\u{e740}', "Полноэкранный режим", 26., low, NONE)
+                    {
+                        self.desktop.fullscreen = !self.desktop.fullscreen;
+                        u.ctx()
+                            .send_viewport_cmd(VC::Fullscreen(self.desktop.fullscreen))
+                    }
                     if button(u, '\u{e8a7}', "Мини-плеер", 26., low, NONE) {
                         self.mini = true
                     }
@@ -473,7 +485,11 @@ impl Deck {
                         self.send(Job::Devices)
                     }
                     if button(u, '\u{e8fd}', "Очередь", 26., low, NONE) {
-                        self.page("Очередь", "me/player/queue")
+                        if self.desktop.queue {
+                            self.desktop.queue = false
+                        } else {
+                            self.side_page(false)
+                        }
                     }
                 });
             }
@@ -484,6 +500,10 @@ impl Deck {
 impl eframe::App for Deck {
     fn update(&mut self, c: &e::Context, _: &mut eframe::Frame) {
         self.events();
+        if c.input(|i| i.key_pressed(e::Key::Escape)) && self.desktop.fullscreen {
+            self.desktop.fullscreen = false;
+            c.send_viewport_cmd(VC::Fullscreen(false))
+        }
         c.request_repaint_after(Duration::from_millis(if self.busy { 180 } else { 450 }));
         let t = self.pref.theme;
         let panel = || {
@@ -521,7 +541,7 @@ impl eframe::App for Deck {
             .frame(base())
             .show(c, |u| {
                 t.apply(u);
-                self.header(u)
+                self.desktop_header(u)
             });
         if self.ready {
             e::TopBottomPanel::bottom("player")
@@ -535,21 +555,29 @@ impl eframe::App for Deck {
             }
             e::SidePanel::left("library")
                 .resizable(true)
-                .width_range(268.0..=425.)
-                .default_width((c.screen_rect().width() * 0.247).max(270.))
+                .width_range(268.0..=500.)
+                .default_width((c.screen_rect().width() * 0.269).max(270.))
                 .frame(panel())
                 .show(c, |u| {
                     t.apply(u);
                     self.library(u)
                 });
-            if self.detail && c.available_rect().width() > 855. && !self.settings {
+            if self.detail && c.available_rect().width() > 855. {
                 e::SidePanel::right("details")
                     .resizable(false)
-                    .exact_width((c.screen_rect().width() * 0.224).min(354.))
+                    .exact_width((c.screen_rect().width() * 0.269).min(430.))
                     .frame(panel())
                     .show(c, |u| {
                         t.apply(u);
-                        self.details(u)
+                        e::ScrollArea::vertical()
+                            .id_salt(self.desktop.queue)
+                            .show(u, |u| {
+                                if self.desktop.queue {
+                                    self.queue_view(u)
+                                } else {
+                                    self.details(u)
+                                }
+                            });
                     });
             }
         }
@@ -558,21 +586,40 @@ impl eframe::App for Deck {
             .show(c, |u| {
                 let area = u.max_rect().shrink(4.);
                 u.painter().rect_filled(area, 8., t.p());
-                if self.path == HOME || !self.ready {
+                if !self.settings
+                    && (self.path == HOME
+                        || !self.ready
+                        || self.path.starts_with("me/tracks?")
+                        || self.path.starts_with("playlists/")
+                        || self.path.starts_with("albums/"))
+                {
                     let mut r = area.shrink(1.);
-                    r.max.y = r.min.y + if self.ready { 236. } else { 335. };
+                    r.max.y = r.min.y + if self.path == HOME { 260. } else { 470. };
                     gradient(
                         u,
                         r,
-                        blend(
-                            t.p(),
-                            if self.ready { t.sub() } else { t.a() },
-                            if self.ready { 0.25 } else { 0.17 },
-                        ),
+                        if self.path.starts_with("me/tracks?") && t.fg() == C::WHITE {
+                            C::from_rgb(79, 57, 156)
+                        } else {
+                            blend(
+                                t.p(),
+                                if self.ready { t.sub() } else { t.a() },
+                                if self.ready { 0.25 } else { 0.17 },
+                            )
+                        },
                         t.p(),
                     );
                 }
-                let content = area.shrink2(vec2(if self.ready { 24. } else { 16. }, 16.));
+                let content = area.shrink2(vec2(
+                    if self.settings {
+                        32.
+                    } else if self.path == HOME {
+                        40.
+                    } else {
+                        18.
+                    },
+                    16.,
+                ));
                 u.scope_builder(e::UiBuilder::new().max_rect(content), |u| {
                     t.apply(u);
                     if !self.ready {
@@ -603,7 +650,10 @@ impl eframe::App for Deck {
                             });
                         });
                     } else {
-                        if !self.note.is_empty() {
+                        if !self.note.is_empty()
+                            && self.note != "Загрузка…"
+                            && !self.note.starts_with("Spotify не подключил локальный")
+                        {
                             u.horizontal_wrapped(|u| {
                                 if u.small_button("×").clicked() {
                                     self.note.clear()
@@ -613,12 +663,24 @@ impl eframe::App for Deck {
                         }
                         if self.settings {
                             e::ScrollArea::vertical().show(u, |u| {
+                                u.label(bold("Настройки", 32.));
+                                u.add_space(26.);
                                 self.colors(u);
-                                u.separator();
+                                u.add_space(24.);
                                 self.prefs(u);
+                                if self.note.starts_with("Spotify не подключил локальный")
+                                {
+                                    u.label(&self.note);
+                                }
                             });
                         } else {
-                            self.browser(u)
+                            e::ScrollArea::vertical()
+                                .id_salt(&self.path)
+                                .auto_shrink([false, false])
+                                .show(u, |u| {
+                                    u.spacing_mut().item_spacing.y = 0.;
+                                    self.browser(u)
+                                });
                         }
                     }
                 });

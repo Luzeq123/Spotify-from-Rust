@@ -90,6 +90,27 @@ impl Art {
             .unwrap_or("");
         let (r, _) = u.allocate_exact_size(e::Vec2::splat(size), e::Sense::hover());
         if let Some((_, Some(tex))) = self.cache.iter().find(|(k, _)| k == link) {
+            if item["type"] == "artist" {
+                let mut mesh = e::Mesh::with_texture(tex.id());
+                mesh.vertices.push(e::epaint::Vertex {
+                    pos: r.center(),
+                    uv: e::pos2(0.5, 0.5),
+                    color: e::Color32::WHITE,
+                });
+                for n in 0..=48 {
+                    let v = e::Vec2::angled(n as f32 * std::f32::consts::TAU / 48.) * 0.5;
+                    mesh.vertices.push(e::epaint::Vertex {
+                        pos: r.center() + v * size,
+                        uv: e::pos2(0.5, 0.5) + v,
+                        color: e::Color32::WHITE,
+                    });
+                    if n > 0 {
+                        mesh.add_triangle(0, n, n + 1)
+                    }
+                }
+                u.painter().add(mesh);
+                return;
+            }
             u.painter().image(
                 tex.id(),
                 r,
