@@ -1,0 +1,28 @@
+[package]
+name = "pulse_deck"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts","glow"] }
+librespot = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread","macros","sync","time"] }
+serde_json = "1"
+serde = {version="1", features=["derive"]}
+reqwest = {version="0.12", default-features=false, features=["native-tls","json","blocking"]}
+open = "5"
+directories = "6"
+rand = "0.9"
+sha2 = "0.10"
+base64 = "0.22"
+url = "2"
+keyring = {version="3", features=["windows-native"]}
+[profile.dev]
+debug = 0
+incremental = false
+strip = true
+
+[profile.release]
+opt-level = 2
+strip = true
+codegen-units = 16
