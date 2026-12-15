@@ -139,7 +139,8 @@ impl Worker {
                 }
             }
             401 => Err("Сессия истекла. Войдите заново".into()),
-            403 => Err("Spotify запретил действие. Проверьте права приложения и Premium".into()),
+            403 if path=="me" || path.starts_with("me/tracks?") || path.starts_with("search?")=>Err("Spotify 403. Проверь доступ аккаунта в User Management или введи свой Client ID в настройках подключения.".into()),
+403 => Err("Spotify запретил действие. Проверьте права приложения и Premium".into()),
             404 => Err("Объект не найден или нет активного устройства".into()),
             429 => {
                 let s = r
@@ -211,6 +212,10 @@ impl Worker {
             Login(id, interactive, _q, _n) => {
                 self.auth.id = id;
                 if let Err(e) = self.auth.access(interactive) {
+                    self.send(Msg::Ready(false));
+                    return Err(e);
+                }
+                if let Err(e) = self.api(Method::GET, "me", V::Null) {
                     self.send(Msg::Ready(false));
                     return Err(e);
                 }

@@ -11,6 +11,7 @@ pub struct Desktop {
     pub track_filter: String,
     pub find: bool,
     pub library_search: bool,
+    pub search_due: Option<Instant>,
     pub artists: Vec<V>,
     pub artists_only: bool,
     pub profile: V,
@@ -158,7 +159,25 @@ impl Deck {
                         if button(u, '\u{e8f1}', "Обзор", 36., low, NONE) {
                             self.page("Обзор", "@browse")
                         }
-                        if (go || q.lost_focus() && u.input(|i| i.key_pressed(e::Key::Enter)))
+                        if q.changed() {
+                            self.desktop.search_due =
+                                Some(Instant::now() + Duration::from_millis(380));
+                            if self.query.trim().is_empty() {
+                                self.desktop.search_due = None;
+                                if self.path.starts_with("search?") {
+                                    self.page("Обзор", "@browse")
+                                }
+                            }
+                        }
+                        if let Some(due) = self.desktop.search_due {
+                            u.ctx().request_repaint_after(
+                                due.saturating_duration_since(Instant::now()),
+                            );
+                        }
+                        if (go
+                            || (q.has_focus() || q.lost_focus())
+                                && u.input(|i| i.key_pressed(e::Key::Enter))
+                            || self.desktop.search_due.is_some_and(|t| Instant::now() >= t))
                             && !self.query.trim().is_empty()
                         {
                             self.search()
@@ -257,6 +276,10 @@ impl Deck {
         });
     }
     fn search(&mut self) {
+        self.desktop.search_due = None;
+        if self.query.trim().is_empty() {
+            return;
+        }
         let k = ["track", "artist", "album", "playlist", "show", "episode"][self.kind];
         self.page(
             "Результаты",

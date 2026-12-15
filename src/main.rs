@@ -245,7 +245,8 @@ impl Deck {
         let _ = self.tx.send(j);
     }
     fn page(&mut self, title: &str, path: &str) {
-        if path != self.path {
+        self.desktop.search_due = None;
+        if path != self.path && !(self.path.starts_with("search?") && path.starts_with("search?")) {
             self.desktop.forward.clear();
             self.back.push((self.title.clone(), self.path.clone()));
         }
@@ -487,8 +488,16 @@ impl Deck {
             );
             u.add_space(22.);
         });
+        if self.pref.id.is_empty() {
+            u.label("Для первого входа создай своё приложение Spotify. Нужен Premium.");
+        }
         e::CollapsingHeader::new("Настройки подключения")
             .default_open(self.pref.id.is_empty())
+            .open(if self.note.contains("403") {
+                Some(true)
+            } else {
+                None
+            })
             .show(u, |u| {
                 u.hyperlink_to(
                     T::new("1. Создать приложение в Spotify Dashboard ↗")
@@ -639,6 +648,13 @@ impl Deck {
             self.browse_cards(u);
             return;
         }
+        if self.path.starts_with("search?") && self.rows.is_empty() {
+            if self.note == "Загрузка…" {
+                u.spinner();
+            } else if self.note.is_empty() {
+                u.label("Ничего не найдено. Проверь запрос или выбери другую категорию.");
+            }
+        }
         if self.path == HOME {
             self.home(u)
         } else {
@@ -669,7 +685,7 @@ impl Deck {
                 });
             }
         }
-        if self.rows.is_empty() && self.note.is_empty() {
+        if !self.path.starts_with("search?") && self.rows.is_empty() && self.note.is_empty() {
             u.colored_label(self.pref.theme.sub(), "Здесь пока пусто");
         }
         let q = self.desktop.track_filter.to_lowercase();
@@ -1086,4 +1102,28 @@ fn embedded_check() {
         }
     }
     panic!("no playback");
+}
+#[test]
+#[ignore]
+fn catalog_check() {
+    let pref: Pref = serde_json::from_slice(&fs::read(Pref::path()).unwrap()).unwrap();
+    let mut auth = auth::Auth::new();
+    auth.id = pref.id;
+    let token = auth.access(false).unwrap();
+    for path in [
+        LIKES.into(),
+        format!("search?q={}&type=track&limit=10", enc("Nirvana Heart")),
+        format!("search?q={}&type=track&limit=10", enc("Кино группа крови")),
+    ] {
+        let r = auth
+            .client
+            .get(format!("https://api.spotify.com/v1/{path}"))
+            .bearer_auth(&token)
+            .send()
+            .unwrap();
+        println!("status {}", r.status());
+        let v: V = r.json().unwrap();
+        println!("items {} error {}", items(&v).len(), v["error"]["message"]);
+        assert!(!items(&v).is_empty());
+    }
 }
