@@ -105,14 +105,33 @@ impl Deck {
             if self.ready {
                 let width = (r.width() - 600.).clamp(264., 474.);
                 u.add_space((cx - width / 2. - 28. - u.cursor().left()).max(0.));
-                if button(
-                    u,
-                    '\u{e80f}',
-                    "Главная",
-                    48.,
-                    if self.path == HOME { fg } else { low },
+                let (home, hit) = u.allocate_exact_size(vec2(48., 48.), Sense::click());
+                let p = u.painter();
+                let center = home.center();
+                p.circle_filled(center, 24., if hit.hovered() { t.chip() } else { chip });
+                let color = if self.path == HOME || hit.hovered() {
+                    fg
+                } else {
+                    low
+                };
+                let shape = vec![
+                    center + vec2(-10., -4.),
+                    center + vec2(0., -11.),
+                    center + vec2(10., -4.),
+                    center + vec2(10., 9.),
+                    center + vec2(-10., 9.),
+                ];
+                if self.path == HOME {
+                    p.add(e::Shape::convex_polygon(shape, color, e::Stroke::NONE));
+                } else {
+                    p.add(e::Shape::closed_line(shape, e::Stroke::new(1.8, color)));
+                }
+                p.rect_filled(
+                    e::Rect::from_center_size(center + vec2(0., 6.), vec2(6., 9.)),
+                    2.,
                     chip,
-                ) {
+                );
+                if hit.on_hover_text("Главная").clicked() {
                     self.page("Главная", HOME)
                 }
                 u.add_space(8.);
@@ -182,6 +201,7 @@ impl Deck {
                 }
                 u.add_space(16.);
                 if self.ready {
+                    let avatar = self.desktop.profile["images"][0]["url"].is_string();
                     let res = u.menu_button(
                         bold(
                             text(&self.desktop.profile["display_name"])
@@ -209,6 +229,18 @@ impl Deck {
                             }
                         },
                     );
+                    if avatar {
+                        let mut profile = self.desktop.profile.clone();
+                        profile["type"] = json!("artist");
+                        let r =
+                            e::Rect::from_center_size(res.response.rect.center(), vec2(32., 32.));
+                        let mut ui = u.new_child(
+                            e::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(e::Layout::top_down(e::Align::Min)),
+                        );
+                        self.art.show(&mut ui, &profile, 32.);
+                    }
                     res.response.on_hover_text("Профиль");
                     u.add_space(8.);
                     if button(u, '\u{e81c}', "История прослушивания", 38., low, NONE)

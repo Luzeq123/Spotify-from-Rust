@@ -2,7 +2,7 @@
 mod art;
 mod auth;
 mod desktop;
-mod web;
+
 const HOME: &str = "me/player/recently-played?limit=40";
 const LISTS: &str = "me/playlists?limit=40";
 mod look;
@@ -114,7 +114,7 @@ impl Pref {
             .unwrap()
             .config_dir()
             .join("PulseDeck")
-            .join("settings.json")
+            .join("native.json")
     }
     fn save(&self) {
         let path = Self::path();
@@ -427,7 +427,7 @@ impl Deck {
         }
     }
     fn sound(&mut self, u: &mut Ui) {
-        u.label(bold("Качество звука · только librespot", 16.));
+        u.label(bold("Качество звука", 16.));
         if self.ready {
             u.horizontal(|u| {
                 u.colored_label(self.pref.theme.sub(), "Качество стриминга на ПК");
@@ -559,7 +559,7 @@ impl Deck {
             u.label("Слушай на этом ПК без Spotify Desktop");
             u.colored_label(
                 self.pref.theme.sub(),
-                "Для воспроизведения используется Microsoft Edge.",
+                "Встроенный плеер · 96, 160 или 320 кбит/с",
             );
             u.add_space(12.);
         });
@@ -569,17 +569,13 @@ impl Deck {
     fn prefs(&mut self, u: &mut Ui) {
         u.heading("Звук и устройства");
         u.label(&self.audio);
-        if u.button("Слушать на этом ПК · Spotify SDK").clicked() {
-            self.send(Job::Select("@pc".into()))
-        }
-        u.label("Качество SDK выбирает Spotify. Для звука оставь окно Edge открытым.");
         u.separator();
         self.sound(u);
         u.colored_label(
             self.pref.theme.sub(),
             "Экспериментальный режим. Потребуется отдельный вход. Доступен не всем аккаунтам.",
         );
-        if u.button("Подключить librespot").clicked() {
+        if u.button("Применить и слушать на ПК").clicked() {
             self.pref.save();
             self.send(Job::Audio(self.pref.q, self.pref.norm));
             self.send(Job::Devices)
@@ -947,65 +943,71 @@ mod tests {
 #[cfg(test)]
 #[test]
 #[ignore]
-fn connection_check() {
+fn native_check() {
+    use librespot::{
+        core::{Session, SpotifyUri, authentication::Credentials},
+        playback::{
+            audio_backend,
+            config::{Bitrate, PlayerConfig},
+            mixer,
+            player::{Player, PlayerEvent},
+        },
+    };
     let pref: Pref = serde_json::from_slice(&fs::read(Pref::path()).unwrap()).unwrap();
-    let (tx, rx) = channel();
-    let (out, input) = channel();
-    std::thread::spawn(move || engine::worker(rx, out));
-    tx.send(Job::Login(pref.id.clone(), false, 320, false))
+    let mut auth = auth::Auth::new();
+    auth.id = pref.id;
+    let token = auth.access(false).unwrap();
+    let saved: V = auth
+        .client
+        .get("https://api.spotify.com/v1/me/tracks?limit=1")
+        .bearer_auth(token)
+        .send()
+        .unwrap()
+        .json()
         .unwrap();
-    let mut count = 0;
-    let mut target = String::new();
-    let mut played = false;
-    tx.send(Job::Page("@likes".into(), LIKES.into())).unwrap();
-    loop {
-        match input.recv_timeout(Duration::from_secs(40)).unwrap() {
-            Msg::Page(_, _, v) => {
-                let batch = items(&v);
-                if count == 0 {
-                    let mut auth = auth::Auth::new();
-                    auth.id = pref.id.clone();
-                    let token = auth.access(false).unwrap();
-                    let current: V = auth
-                        .client
-                        .get("https://api.spotify.com/v1/me/player")
-                        .bearer_auth(&token)
-                        .send()
-                        .unwrap()
-                        .json()
-                        .unwrap_or(V::Null);
-                    if current["is_playing"] != true {
-                        tx.send(Job::Play(
-                            json!({"uris":[batch[0]["uri"].clone()]}),
-                            "play".into(),
-                        ))
-                        .unwrap();
+    let uri = SpotifyUri::from_uri(text(&saved["items"][0]["track"]["uri"])).unwrap();
+    let token = auth::Auth::player().access(false).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let s = Session::new(Default::default(), None);
+        s.connect(Credentials::with_access_token(token), false)
+            .await
+            .unwrap();
+        let mut ok = 0;
+        for bitrate in [Bitrate::Bitrate320, Bitrate::Bitrate160, Bitrate::Bitrate96] {
+            println!("checking {bitrate:?}");
+            let mx = mixer::find(None).unwrap()(Default::default()).unwrap();
+            mx.set_volume(0);
+            let p = Player::new(
+                PlayerConfig {
+                    bitrate,
+                    ..Default::default()
+                },
+                s.clone(),
+                mx.get_soft_volume(),
+                || audio_backend::find(None).unwrap()(None, Default::default()),
+            );
+            let mut ch = p.get_player_event_channel();
+            p.load(uri.clone(), true, 0);
+            let _ = tokio::time::timeout(Duration::from_secs(20), async {
+                while let Some(e) = ch.recv().await {
+                    match e {
+                        PlayerEvent::Playing { .. } => {
+                            println!("PLAYING");
+                            ok += 1;
+                            break;
+                        }
+                        PlayerEvent::Unavailable { .. } => {
+                            println!("UNAVAILABLE");
+                            break;
+                        }
+                        _ => {}
                     }
                 }
-                count += batch.len();
-                if let Some(next) = next_path(&v["next"]) {
-                    std::thread::sleep(Duration::from_millis(480));
-                    tx.send(Job::Poll).unwrap();
-                    tx.send(Job::Page("@likes".into(), next)).unwrap();
-                } else {
-                    println!("count {count} total {} played {played}", v["total"]);
-                    break;
-                }
-            }
-            Msg::Target(t) => target = t,
-            Msg::Now(v) => {
-                if v["device"]["id"] == target
-                    && v["is_playing"] == true
-                    && v["progress_ms"].as_u64().unwrap_or(0) > 2000
-                    && !played
-                {
-                    played = true;
-                    println!("own player works {}", v["progress_ms"]);
-                    tx.send(Job::Play(V::Null, "pause".into())).unwrap();
-                }
-            }
-            Msg::Note(s) => println!("note {s}"),
-            _ => (),
+            })
+            .await;
+            p.stop();
         }
-    }
+        s.shutdown();
+        assert_eq!(ok, 3);
+    });
 }

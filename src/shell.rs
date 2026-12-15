@@ -153,10 +153,21 @@ impl Deck {
                 .show(u, |u| {
                     u.horizontal(|u| {
                         u.set_width(w);
-                        self.art.show(u, &item, 160.);
+                        let hero = (w * 0.437).clamp(160., 284.);
+                        let (rect, _) = u.allocate_exact_size(vec2(hero, 160.), e::Sense::hover());
+                        let mut cover = u.new_child(
+                            e::UiBuilder::new()
+                                .max_rect(e::Rect::from_center_size(
+                                    rect.center(),
+                                    vec2(hero, hero),
+                                ))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        cover.shrink_clip_rect(rect);
+                        self.art.show(&mut cover, &item, hero);
                         u.add_space(6.);
                         u.vertical(|u| {
-                            u.set_width((w - 200.).max(105.));
+                            u.set_width((w - hero - 28.).max(105.));
                             u.add_space(14.);
                             u.add(
                                 e::Label::new(T::new(by(&item)).size(14.).color(t.sub()))
@@ -278,6 +289,27 @@ impl Deck {
             });
         });
         u.add_space(11.);
+        if v.is_null() && self.path == HOME && !self.rows.is_empty() {
+            let last = &self.rows[0];
+            u.label(bold("Недавно прослушано", 16.));
+            u.add_space(12.);
+            self.art.show(u, last, u.available_width().min(386.));
+            u.add_space(12.);
+            u.label(bold(text(&last["name"]), 24.));
+            u.colored_label(t.sub(), by(last));
+            u.add_space(16.);
+            if u.add(
+                e::Button::new(bold("Слушать снова", 14.).color(ink(t.a())))
+                    .fill(t.a())
+                    .corner_radius(22.)
+                    .min_size(vec2(164., 42.)),
+            )
+            .clicked()
+            {
+                self.play("play", json!({"uris":[last["uri"]]}))
+            }
+            return;
+        }
         if v.is_null() {
             u.colored_label(
                 t.sub(),
@@ -286,7 +318,7 @@ impl Deck {
             return;
         }
         self.art.show(u, v, u.available_width().min(386.));
-        u.add_space(8.);
+        u.add_space(14.);
         u.label(bold(text(&v["name"]), 24.));
         u.colored_label(t.sub(), by(v));
         u.separator();
@@ -506,6 +538,7 @@ impl eframe::App for Deck {
         }
         c.request_repaint_after(Duration::from_millis(if self.busy { 180 } else { 450 }));
         let t = self.pref.theme;
+        c.style_mut(|s| s.visuals.widgets.noninteractive.bg_stroke = e::Stroke::NONE);
         let panel = || {
             Frame::new()
                 .fill(t.p())
@@ -604,7 +637,7 @@ impl eframe::App for Deck {
                             blend(
                                 t.p(),
                                 if self.ready { t.sub() } else { t.a() },
-                                if self.ready { 0.25 } else { 0.17 },
+                                if self.ready { 0.10 } else { 0.17 },
                             )
                         },
                         t.p(),
