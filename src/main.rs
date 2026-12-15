@@ -113,7 +113,7 @@ impl Pref {
         directories::BaseDirs::new()
             .unwrap()
             .config_dir()
-            .join("PulseDeck")
+            .join("Spotify from Rust")
             .join("native.json")
     }
     fn save(&self) {
