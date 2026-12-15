@@ -24,6 +24,7 @@ pub struct Desktop {
     pub pending: bool,
     pub seen_ids: std::collections::HashSet<String>,
     pub started: bool,
+    pub liked: std::collections::HashSet<String>,
 }
 impl Deck {
     pub fn side_page(&mut self, history: bool) {
@@ -150,7 +151,7 @@ impl Deck {
                                 .desired_width(width - 110.)
                                 .frame(false)
                                 .text_color(fg)
-                                .hint_text(T::new("Что хочешь включить?").color(low)),
+                                .hint_text(T::new("Поиск по всему Spotify").color(low)),
                         );
                         if go || u.input(|i| i.modifiers.ctrl && i.key_pressed(e::Key::K)) {
                             q.request_focus()
@@ -160,6 +161,7 @@ impl Deck {
                             self.page("Обзор", "@browse")
                         }
                         if q.changed() {
+                            self.kind = 0;
                             self.desktop.search_due =
                                 Some(Instant::now() + Duration::from_millis(380));
                             if self.query.trim().is_empty() {
@@ -323,6 +325,8 @@ impl Deck {
     pub fn collection(&mut self, u: &mut Ui) {
         let t = self.pref.theme;
         if self.path.starts_with("search?") {
+            u.label(bold("Каталог Spotify", 24.));
+            u.add_space(10.);
             u.horizontal_wrapped(|u| {
                 for (i, name) in [
                     "Треки",
@@ -439,7 +443,8 @@ impl Deck {
                     self.desktop.reverse = !self.desktop.reverse;
                     self.rows.reverse()
                 }
-                if button(u, '\u{e721}', "Поиск в списке", 32., t.sub(), NONE) {
+                if button(u, '\u{e721}', "Фильтр этого списка", 32., t.sub(), NONE)
+                {
                     self.desktop.find = !self.desktop.find;
                     self.desktop.track_filter.clear()
                 }
@@ -486,7 +491,8 @@ impl Deck {
         }
         if self.desktop.find {
             u.add(
-                e::TextEdit::singleline(&mut self.desktop.track_filter).hint_text("Поиск в списке"),
+                e::TextEdit::singleline(&mut self.desktop.track_filter)
+                    .hint_text("Фильтр этого списка"),
             );
         }
     }

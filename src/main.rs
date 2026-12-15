@@ -403,6 +403,24 @@ impl Deck {
                     self.vol = v["device"]["volume_percent"].as_u64().unwrap_or(self.vol);
                     self.now = v
                 }
+                Msg::Library(uri, yes) => {
+                    if yes {
+                        self.desktop.liked.insert(uri);
+                    } else {
+                        self.desktop.liked.remove(&uri);
+                    }
+                }
+                Msg::ReloadLikes => {
+                    if self.path == LIKES {
+                        self.rows.clear()
+                    }
+                    self.desktop.saved.clear();
+                    self.desktop.seen_ids.clear();
+                    self.desktop.pending = false;
+                    self.desktop.fetch_at = None;
+                    self.desktop.started = self.path == LIKES;
+                    self.desktop.cursor = self.desktop.started.then(|| LIKES.to_owned());
+                }
                 Msg::Note(s) => {
                     self.polling = false;
                     self.note = s
@@ -856,7 +874,25 @@ impl Deck {
                     u.spacing_mut().item_spacing.x = 6.;
                     u.spacing_mut().button_padding = vec2(3., 4.);
                     if playable {
-                        if hover {
+                        if self.path.starts_with("search?") && kind == "track" {
+                            if self.desktop.liked.contains(uri) {
+                                u.label(T::new("✓").color(t.a()).size(20.))
+                                    .on_hover_text("Уже в любимых");
+                            } else if button(
+                                u,
+                                '\u{e710}',
+                                "Добавить в любимые треки",
+                                25.,
+                                t.a(),
+                                C::TRANSPARENT,
+                            ) {
+                                self.send(Job::Action(
+                                    Method::PUT,
+                                    format!("me/library?uris={}", enc(uri)),
+                                    V::Null,
+                                ));
+                            }
+                        } else if hover {
                             if button(
                                 u,
                                 '\u{e710}',
@@ -905,6 +941,10 @@ impl Deck {
                                         format!("me/library?uris={}", enc(uri)),
                                         V::Null,
                                     ));
+                                    u.close_menu()
+                                }
+                                if playable && u.button("В очередь").clicked() {
+                                    self.play(&format!("queue?uri={}", enc(uri)), V::Null);
                                     u.close_menu()
                                 }
                                 if playable && u.button("В плейлист…").clicked() {
@@ -1125,5 +1165,28 @@ fn catalog_check() {
         let v: V = r.json().unwrap();
         println!("items {} error {}", items(&v).len(), v["error"]["message"]);
         assert!(!items(&v).is_empty());
+        if path.starts_with("search?") {
+            let rows = items(&v);
+            let uris = rows
+                .iter()
+                .map(|t| text(&t["uri"]))
+                .collect::<Vec<_>>()
+                .join(",");
+            let flags: Vec<bool> = auth
+                .client
+                .get(format!(
+                    "https://api.spotify.com/v1/me/library/contains?uris={}",
+                    enc(&uris)
+                ))
+                .bearer_auth(&token)
+                .send()
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .unwrap();
+            println!("outside library {}", flags.iter().filter(|x| !**x).count());
+            assert!(flags.contains(&false));
+        }
     }
 }

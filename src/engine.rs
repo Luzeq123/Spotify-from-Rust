@@ -39,6 +39,8 @@ pub enum Msg {
     Devices(V),
     Now(V),
     Note(String),
+    Library(String, bool),
+    ReloadLikes,
     Target(String),
 }
 pub fn enc(s: &str) -> String {
@@ -246,7 +248,29 @@ impl Worker {
                         return Err(e);
                     }
                 };
-                self.send(Msg::Page(title, path, v))
+                let uris: Vec<String> = if path.starts_with("search?") {
+                    crate::items(&v)
+                        .iter()
+                        .filter_map(|v| v["uri"].as_str())
+                        .filter(|u| u.starts_with("spotify:track:"))
+                        .map(str::to_owned)
+                        .collect()
+                } else {
+                    vec![]
+                };
+                self.send(Msg::Page(title, path, v));
+                if !uris.is_empty()
+                    && let Ok(flags) = self.api(
+                        Method::GET,
+                        &format!("me/library/contains?uris={}", enc(&uris.join(","))),
+                        V::Null,
+                    )
+                    && let Some(flags) = flags.as_array()
+                {
+                    for (uri, flag) in uris.into_iter().zip(flags) {
+                        self.send(Msg::Library(uri, *flag == true))
+                    }
+                }
             }
             Devices => {
                 let v = self.api(Method::GET, "me/player/devices", V::Null)?;
@@ -279,7 +303,24 @@ impl Worker {
                 }
             }
             Action(m, p, v) => {
+                let save = m == Method::PUT;
                 self.api(m, &p, v)?;
+                if let Some(query) = p.strip_prefix("me/library?")
+                    && let Some((_, uri)) = url::form_urlencoded::parse(query.as_bytes()).next()
+                    && uri.starts_with("spotify:track:")
+                {
+                    self.send(Msg::Library(uri.into_owned(), save));
+                    self.send(Msg::Note(
+                        if save {
+                            "Добавлено в «Любимые треки»"
+                        } else {
+                            "Убрано из «Любимых треков»"
+                        }
+                        .into(),
+                    ));
+                    self.send(Msg::ReloadLikes);
+                    return Ok(());
+                }
                 self.send(Msg::Note("Готово".into()))
             }
             Play(mut body, suffix) => {
