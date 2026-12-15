@@ -35,7 +35,7 @@
 
 ## Данные и сборка
 
-Вход использует [OAuth PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). Приложение принимает ответ на loopback-адресе до 150 секунд. Refresh token хранится в диспетчере учётных данных Windows. Client ID, тема и параметры звука записываются в `%APPDATA%\PulseDeck\settings.json`. Для удаления токена выбери «Выйти и удалить токен с ПК». Выданный доступ можно отозвать в настройках Spotify.
+Вход использует [OAuth PKCE](https://developer.spotify.com/documentation/web-api/tutorials/code-pkce-flow). Приложение принимает ответ на loopback-адресе до 150 секунд. Refresh token хранится в диспетчере учётных данных Windows. Client ID, тема и параметры звука записываются в `%APPDATA%\Spotify from Rust\settings.json`. Для удаления токена выбери «Выйти и удалить токен с ПК». Выданный доступ можно отозвать в настройках Spotify.
 
 Для значка нужен компилятор ресурсов windres (GNU) или rc.exe (MSVC). На Windows с Rust stable и MSVC Build Tools или MinGW-w64 выполни команды в корне проекта.
 
