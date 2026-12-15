@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8"><script>
+const bridge=window.chrome.webview;
+const send=s=>bridge.postMessage(s);
+const callbacks=[];
+bridge.addEventListener("message",e=>callbacks.splice(0).forEach(cb=>cb(e.data)));
+window.onSpotifyWebPlaybackSDKReady=()=>{
+ const player=new Spotify.Player({name:"Spotify from Rust",volume:VOLUME,getOAuthToken(cb){callbacks.push(cb);send("token")}});
+ player.addListener("ready",e=>send("ready "+e.device_id));
+ player.addListener("not_ready",()=>send("offline"));
+ for(const [event,status] of Object.entries({initialization_error:"init",authentication_error:"auth",account_error:"account",playback_error:"playback",autoplay_failed:"gesture"}))player.addListener(event,()=>send(status));
+ player.connect();
+ setInterval(async()=>{let s=await player.getCurrentState();if(s&&!s.paused&&!s.loading)send("progress "+Math.floor(s.position))},1000);
+};
+</script><script src="https://sdk.scdn.co/spotify-player.js" onerror="send('init')"></script>

@@ -2,6 +2,7 @@
 mod art;
 mod auth;
 mod desktop;
+mod web;
 
 const HOME: &str = "me/player/recently-played?limit=40";
 const LISTS: &str = "me/playlists?limit=40";
@@ -557,10 +558,7 @@ impl Deck {
             u.separator();
             u.add_space(10.);
             u.label("Слушай на этом ПК без Spotify Desktop");
-            u.colored_label(
-                self.pref.theme.sub(),
-                "Встроенный плеер · 96, 160 или 320 кбит/с",
-            );
+            u.colored_label(self.pref.theme.sub(), "Встроенный плеер · Spotify SDK");
             u.add_space(12.);
         });
         u.colored_label(self.pref.theme.a(), &self.note);
@@ -570,12 +568,17 @@ impl Deck {
         u.heading("Звук и устройства");
         u.label(&self.audio);
         u.separator();
+        if u.button("Слушать на этом ПК · Spotify SDK").clicked() {
+            self.send(Job::Select("@pc".into()))
+        }
+        u.label("Встроенный плеер выбирает качество автоматически.");
+        u.add_space(12.);
         self.sound(u);
         u.colored_label(
             self.pref.theme.sub(),
             "Экспериментальный режим. Потребуется отдельный вход. Доступен не всем аккаунтам.",
         );
-        if u.button("Подключить встроенный плеер").clicked() {
+        if u.button("Подключить librespot").clicked() {
             self.pref.save();
             self.send(Job::Audio(self.pref.q, self.pref.norm));
             self.send(Job::Devices)
@@ -1027,4 +1030,60 @@ fn native_check() {
         s.shutdown();
         assert_eq!(ok, 3);
     });
+}
+#[test]
+#[ignore]
+fn embedded_check() {
+    let pref: Pref = serde_json::from_slice(&fs::read(Pref::path()).unwrap()).unwrap();
+    let mut auth = auth::Auth::new();
+    auth.id = pref.id;
+    let token = auth.access(false).unwrap();
+    let get = |path: &str| -> V {
+        auth.client
+            .get(format!("https://api.spotify.com/v1/{path}"))
+            .bearer_auth(&token)
+            .send()
+            .unwrap()
+            .json()
+            .unwrap_or(V::Null)
+    };
+    let saved = get("me/tracks?limit=3");
+    let web = web::Web::launch(token.clone(), true).unwrap();
+    let id = web.device().unwrap();
+    println!("ready");
+    assert_ne!(get("me/player")["is_playing"], true, "busy");
+    let uri = &saved["items"][1]["track"]["uri"];
+    assert!(uri.is_string());
+    let r = auth
+        .client
+        .put(format!(
+            "https://api.spotify.com/v1/me/player/play?device_id={id}"
+        ))
+        .json(&json!({"uris":[uri]}))
+        .bearer_auth(&token)
+        .send()
+        .unwrap();
+    println!("play {}", r.status());
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_secs(3));
+        web.device().unwrap();
+        let v = get("me/player");
+        if v["device"]["id"] == id
+            && v["item"]["uri"] == *uri
+            && v["is_playing"] == true
+            && v["progress_ms"].as_u64().unwrap_or(0) > 3500
+        {
+            println!("own {}", v["progress_ms"]);
+            auth.client
+                .put(format!(
+                    "https://api.spotify.com/v1/me/player/pause?device_id={id}"
+                ))
+                .bearer_auth(&token)
+                .header("Content-Length", 0)
+                .send()
+                .unwrap();
+            return;
+        }
+    }
+    panic!("no playback");
 }
