@@ -2,6 +2,7 @@
 mod art;
 mod auth;
 mod desktop;
+mod web;
 const HOME: &str = "me/player/recently-played?limit=40";
 const LISTS: &str = "me/playlists?limit=40";
 mod look;
@@ -25,7 +26,7 @@ use std::{
 };
 const MINT: C = C::from_rgb(30, 215, 96);
 const BG: C = C::from_rgb(0, 0, 0);
-const LIKES: &str = "me/tracks?limit=40";
+const LIKES: &str = "me/tracks?limit=50";
 fn text(v: &V) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -185,7 +186,7 @@ impl Deck {
         let (tx, j) = channel();
         let (t, rx) = channel();
         std::thread::spawn(move || engine::worker(j, t));
-        let pref: Pref = fs::read(Pref::path())
+        let mut pref: Pref = fs::read(Pref::path())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Pref {
@@ -194,6 +195,9 @@ impl Deck {
                 norm: true,
                 theme: Theme::default(),
             });
+        if pref.id.is_empty() {
+            pref.id = option_env!("SPOTIFY_CLIENT_ID").unwrap_or_default().into();
+        }
         let busy = pref.id.len() == 32 && pref.id.bytes().all(|c| c.is_ascii_hexdigit());
         if busy {
             let _ = tx.send(Job::Login(pref.id.clone(), false, pref.q, pref.norm));
@@ -246,6 +250,12 @@ impl Deck {
         }
         self.settings = false;
         self.title = title.into();
+        if self.path == LIKES {
+            if self.desktop.reverse {
+                self.rows.reverse()
+            }
+            self.desktop.saved = std::mem::take(&mut self.rows);
+        }
         self.path = path.into();
         self.next = None;
         self.rows.clear();
@@ -253,6 +263,17 @@ impl Deck {
         self.desktop.track_filter.clear();
         self.desktop.reverse = false;
         self.desktop.total = 0;
+        if path == LIKES {
+            self.rows = std::mem::take(&mut self.desktop.saved);
+            self.desktop.total = self.desktop.saved_total;
+            self.note.clear();
+            if !self.desktop.started {
+                self.desktop.started = true;
+                self.desktop.cursor = Some(LIKES.into());
+                self.note = "Загрузка…".into();
+            }
+            return;
+        }
         if path == "@browse" {
             self.note.clear();
             return;
@@ -285,9 +306,6 @@ impl Deck {
                         self.send(Job::Devices)
                     } else {
                         if was_ready {
-                            self.pref.id.clear();
-                        }
-                        if was_ready {
                             self.pref.save();
                         }
                         self.now = V::Null;
@@ -306,6 +324,36 @@ impl Deck {
                     }
                 }
                 Msg::Page(t, p, v) => {
+                    if t == "@likes" {
+                        if !self.ready || self.desktop.cursor.as_deref() != Some(&p) {
+                            continue;
+                        }
+                        self.desktop.pending = false;
+                        if v.is_null() {
+                            self.desktop.fetch_at = Some(Instant::now() + Duration::from_secs(30));
+                            continue;
+                        }
+                        self.desktop.saved_total = v["total"].as_u64().unwrap_or_default();
+                        let mut batch = items(&v);
+                        batch.retain(|v| self.desktop.seen_ids.insert(text(&v["uri"]).into()));
+                        if self.path == LIKES {
+                            if self.note == "Загрузка…" {
+                                self.note.clear()
+                            }
+                            self.desktop.total = self.desktop.saved_total;
+                            if self.desktop.reverse {
+                                self.rows.splice(..0, batch.into_iter().rev());
+                            } else {
+                                self.rows.extend(batch)
+                            }
+                        } else {
+                            self.desktop.saved.extend(batch)
+                        }
+                        self.desktop.cursor = next_path(&v["next"])
+                            .filter(|n| n.starts_with("me/tracks?") && n != &p);
+                        self.desktop.fetch_at = Some(Instant::now() + Duration::from_millis(450));
+                        continue;
+                    }
                     if t == "@side" {
                         self.desktop.side = items(&v);
                         continue;
@@ -360,6 +408,14 @@ impl Deck {
                 Msg::Target(s) => self.target = s,
             }
         }
+        if self.ready
+            && !self.desktop.pending
+            && self.desktop.fetch_at.is_none_or(|t| Instant::now() >= t)
+            && let Some(p) = self.desktop.cursor.clone()
+        {
+            self.desktop.pending = true;
+            self.send(Job::Page("@likes".into(), p));
+        }
         if self.ready && !self.polling && self.last.elapsed().as_secs() >= 4 {
             self.polling = true;
             self.send(Job::Poll);
@@ -371,7 +427,7 @@ impl Deck {
         }
     }
     fn sound(&mut self, u: &mut Ui) {
-        u.label(bold("Качество звука", 16.));
+        u.label(bold("Качество звука · только librespot", 16.));
         if self.ready {
             u.horizontal(|u| {
                 u.colored_label(self.pref.theme.sub(), "Качество стриминга на ПК");
@@ -420,44 +476,60 @@ impl Deck {
     }
     fn login(&mut self, u: &mut Ui) {
         u.vertical_centered(|u| {
-            u.image((self.logo.id(), vec2(60., 60.)));
-            u.label(bold(NAME, 32.));
+            u.add_space(16.);
+            u.image((self.logo.id(), vec2(56., 56.)));
+            u.add_space(12.);
+            u.label(bold("Вход в Spotify from Rust", 32.));
             u.colored_label(
                 self.pref.theme.sub(),
                 "Неофициальный клиент для Spotify Premium",
             );
+            u.add_space(22.);
         });
-        u.add_space(16.);
-        u.hyperlink_to(
-            T::new("1. Создать приложение в Spotify Dashboard ↗")
-                .color(self.pref.theme.a())
-                .underline(),
-            "https://developer.spotify.com/dashboard",
-        );
-        u.label("2. Включи Web API и добавь Redirect URI");
-        u.horizontal(|u| {
-            u.monospace(auth::REDIRECT);
-            if u.button("Копировать").clicked() {
-                u.ctx().copy_text(auth::REDIRECT.into())
-            }
-        });
-        u.label("3. Вставь Client ID без секрета приложения.");
-        u.add(
-            e::TextEdit::singleline(&mut self.pref.id)
-                .hint_text("Client ID")
-                .desired_width(345.),
-        );
+        e::CollapsingHeader::new("Настройки подключения")
+            .default_open(self.pref.id.is_empty())
+            .show(u, |u| {
+                u.hyperlink_to(
+                    T::new("1. Создать приложение в Spotify Dashboard ↗")
+                        .color(self.pref.theme.a())
+                        .underline(),
+                    "https://developer.spotify.com/dashboard",
+                );
+                u.label("2. Включи Web API и добавь Redirect URI");
+                u.horizontal(|u| {
+                    u.monospace(auth::REDIRECT);
+                    if u.button("Копировать").clicked() {
+                        u.ctx().copy_text(auth::REDIRECT.into())
+                    }
+                });
+                u.label("3. Вставь Client ID без секрета приложения.");
+                u.add(
+                    e::TextEdit::singleline(&mut self.pref.id)
+                        .hint_text("Client ID")
+                        .desired_width(345.),
+                );
+                u.add_space(12.);
+            });
         u.add_space(12.);
-        self.sound(u);
         u.add_space(12.);
         let valid = self.pref.id.trim().len() == 32
             && self.pref.id.trim().bytes().all(|c| c.is_ascii_hexdigit());
         if u.add_enabled(
             valid && !self.busy,
-            e::Button::new(bold("Войти через Spotify", 16.).color(ink(self.pref.theme.a())))
-                .min_size(vec2(450., 45.))
-                .fill(self.pref.theme.a())
-                .corner_radius(24.),
+            e::Button::new(
+                bold(
+                    if self.busy {
+                        "Подключаемся…"
+                    } else {
+                        "Войти через Spotify"
+                    },
+                    16.,
+                )
+                .color(ink(self.pref.theme.a())),
+            )
+            .min_size(vec2(450., 45.))
+            .fill(self.pref.theme.a())
+            .corner_radius(24.),
         )
         .clicked()
         {
@@ -475,18 +547,39 @@ impl Deck {
             u.spinner();
             u.label("Ожидаем авторизацию…");
         }
-        u.colored_label(self.pref.theme.sub(), "Авторизация откроется в браузере.");
+        u.vertical_centered(|u| {
+            u.add_space(8.);
+            u.colored_label(
+                self.pref.theme.sub(),
+                "Вход откроется на accounts.spotify.com",
+            );
+            u.add_space(18.);
+            u.separator();
+            u.add_space(10.);
+            u.label("Слушай на этом ПК без Spotify Desktop");
+            u.colored_label(
+                self.pref.theme.sub(),
+                "Для воспроизведения используется Microsoft Edge.",
+            );
+            u.add_space(12.);
+        });
         u.colored_label(self.pref.theme.a(), &self.note);
     }
 
     fn prefs(&mut self, u: &mut Ui) {
         u.heading("Звук и устройства");
+        u.label(&self.audio);
+        if u.button("Слушать на этом ПК · Spotify SDK").clicked() {
+            self.send(Job::Select("@pc".into()))
+        }
+        u.label("Качество SDK выбирает Spotify. Для звука оставь окно Edge открытым.");
+        u.separator();
         self.sound(u);
         u.colored_label(
             self.pref.theme.sub(),
-            "Смена качества переподключит плеер и прервёт текущий трек на ПК.",
+            "Экспериментальный режим. Потребуется отдельный вход. Доступен не всем аккаунтам.",
         );
-        if u.button("Применить и переподключить").clicked() {
+        if u.button("Подключить librespot").clicked() {
             self.pref.save();
             self.send(Job::Audio(self.pref.q, self.pref.norm));
             self.send(Job::Devices)
@@ -622,14 +715,13 @@ impl Deck {
         if self.rows.is_empty() {
             return;
         }
-        for (ordinal, &i) in indexes.iter().enumerate() {
-            let v = self.rows[i].clone();
-            let uri = text(&v["uri"]);
-            let id = text(&v["id"]);
-            let name = text(&v["name"]);
-            let kind = text(&v["type"]);
-            let active = uri == text(&self.now["item"]["uri"]);
-            let playable = matches!(kind, "track" | "episode");
+        let y = u.cursor().top();
+        let first = (((u.clip_rect().top() - y) / 56.).floor() as usize).min(indexes.len());
+        let end =
+            (((u.clip_rect().bottom() - y) / 56.).ceil() as usize).clamp(first, indexes.len());
+        u.add_space(first as f32 * 56.);
+        u.skip_ahead_auto_ids(first);
+        for (ordinal, &i) in indexes.iter().enumerate().take(end).skip(first) {
             let (rect, res) = u.allocate_exact_size(vec2(w, 56.), e::Sense::click());
             let hover = res.hovered() || u.rect_contains_pointer(rect);
             if hover {
@@ -638,6 +730,13 @@ impl Deck {
             if !u.is_rect_visible(rect) {
                 continue;
             }
+            let v = self.rows[i].clone();
+            let uri = text(&v["uri"]);
+            let id = text(&v["id"]);
+            let name = text(&v["name"]);
+            let kind = text(&v["type"]);
+            let active = uri == text(&self.now["item"]["uri"]);
+            let playable = matches!(kind, "track" | "episode");
             let p = u.painter();
             let a = rect.min;
             p.text(
@@ -708,6 +807,10 @@ impl Deck {
                     let uris: Vec<_> = indexes[ordinal..]
                         .iter()
                         .map(|&idx| text(&self.rows[idx]["uri"]))
+                        .filter(|u| {
+                            u.starts_with("spotify:track:") || u.starts_with("spotify:episode:")
+                        })
+                        .take(100)
                         .collect();
                     self.play("play", json!({"uris":uris}));
                 } else {
@@ -795,9 +898,10 @@ impl Deck {
                 },
             );
             if self.rows.is_empty() {
-                break;
+                return;
             }
         }
+        u.add_space((indexes.len() - end) as f32 * 56.);
     }
 }
 fn main() -> eframe::Result {
@@ -838,5 +942,70 @@ mod tests {
     #[test]
     fn timestamps() {
         assert_eq!(clock(185123), "3:05")
+    }
+}
+#[cfg(test)]
+#[test]
+#[ignore]
+fn connection_check() {
+    let pref: Pref = serde_json::from_slice(&fs::read(Pref::path()).unwrap()).unwrap();
+    let (tx, rx) = channel();
+    let (out, input) = channel();
+    std::thread::spawn(move || engine::worker(rx, out));
+    tx.send(Job::Login(pref.id.clone(), false, 320, false))
+        .unwrap();
+    let mut count = 0;
+    let mut target = String::new();
+    let mut played = false;
+    tx.send(Job::Page("@likes".into(), LIKES.into())).unwrap();
+    loop {
+        match input.recv_timeout(Duration::from_secs(40)).unwrap() {
+            Msg::Page(_, _, v) => {
+                let batch = items(&v);
+                if count == 0 {
+                    let mut auth = auth::Auth::new();
+                    auth.id = pref.id.clone();
+                    let token = auth.access(false).unwrap();
+                    let current: V = auth
+                        .client
+                        .get("https://api.spotify.com/v1/me/player")
+                        .bearer_auth(&token)
+                        .send()
+                        .unwrap()
+                        .json()
+                        .unwrap_or(V::Null);
+                    if current["is_playing"] != true {
+                        tx.send(Job::Play(
+                            json!({"uris":[batch[0]["uri"].clone()]}),
+                            "play".into(),
+                        ))
+                        .unwrap();
+                    }
+                }
+                count += batch.len();
+                if let Some(next) = next_path(&v["next"]) {
+                    std::thread::sleep(Duration::from_millis(480));
+                    tx.send(Job::Poll).unwrap();
+                    tx.send(Job::Page("@likes".into(), next)).unwrap();
+                } else {
+                    println!("count {count} total {} played {played}", v["total"]);
+                    break;
+                }
+            }
+            Msg::Target(t) => target = t,
+            Msg::Now(v) => {
+                if v["device"]["id"] == target
+                    && v["is_playing"] == true
+                    && v["progress_ms"].as_u64().unwrap_or(0) > 2000
+                    && !played
+                {
+                    played = true;
+                    println!("own player works {}", v["progress_ms"]);
+                    tx.send(Job::Play(V::Null, "pause".into())).unwrap();
+                }
+            }
+            Msg::Note(s) => println!("note {s}"),
+            _ => (),
+        }
     }
 }

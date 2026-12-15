@@ -16,6 +16,13 @@ pub struct Desktop {
     pub profile: V,
     pub fullscreen: bool,
     pub reverse: bool,
+    pub saved: Vec<V>,
+    pub saved_total: u64,
+    pub cursor: Option<String>,
+    pub fetch_at: Option<Instant>,
+    pub pending: bool,
+    pub seen_ids: std::collections::HashSet<String>,
+    pub started: bool,
 }
 impl Deck {
     pub fn side_page(&mut self, history: bool) {
@@ -326,14 +333,27 @@ impl Deck {
                 } else {
                     ""
                 };
-                u.label(T::new(format!("{owner}  •  {} треков", self.desktop.total)).size(14.));
+                let count = if liked && (self.desktop.pending || self.desktop.cursor.is_some()) {
+                    format!("{} из {}", self.rows.len(), self.desktop.total)
+                } else {
+                    self.desktop.total.to_string()
+                };
+                u.label(T::new(format!("{owner}  •  {count} треков")).size(14.));
             });
         });
         u.add_space(36.);
         u.horizontal(|u| {
             if button(u, '\u{e768}', "Слушать", 56., ink(t.a()), t.a()) && !self.rows.is_empty()
             {
-                let uris: Vec<_> = self.rows.iter().map(|v| text(&v["uri"])).collect();
+                let uris: Vec<_> = self
+                    .rows
+                    .iter()
+                    .map(|v| text(&v["uri"]))
+                    .filter(|u| {
+                        u.starts_with("spotify:track:") || u.starts_with("spotify:episode:")
+                    })
+                    .take(100)
+                    .collect();
                 self.play("play", json!({"uris":uris}))
             }
             let sh = self.now["shuffle_state"] == true;

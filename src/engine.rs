@@ -100,6 +100,9 @@ struct Worker {
     auth: Auth,
     rt: Runtime,
     local: Option<Local>,
+    web: Option<crate::web::Web>,
+    web_mode: bool,
+    native: Auth,
     tx: Sender<Msg>,
     target: String,
     blocked: Instant,
@@ -113,6 +116,7 @@ impl Worker {
             return Err("Лимит Spotify. Повторите позже".into());
         }
         let token = self.auth.access(false)?;
+        let read = method == Method::GET;
         let mut req = self
             .auth
             .client
@@ -128,7 +132,7 @@ impl Worker {
             204 => Ok(V::Null),
             200..=299 => {
                 let b = r.bytes().map_err(|_| "Ответ прерван")?;
-                if b.is_empty() {
+                if !read || b.iter().all(u8::is_ascii_whitespace) {
                     Ok(V::Null)
                 } else {
                     serde_json::from_slice(&b).map_err(|_| "Ошибка ответа Spotify".into())
@@ -150,12 +154,43 @@ impl Worker {
             s => Err(format!("Spotify вернул HTTP {s}")),
         }
     }
+    fn pc(&mut self) {
+        self.local = None;
+        self.web_mode = true;
+        self.target = "@pc".into();
+        self.send(Msg::Target(self.target.clone()));
+        self.send(Msg::Audio("Этот ПК · Spotify SDK".into()))
+    }
+    fn connect_web(&mut self) -> R<()> {
+        if let Some(w) = &self.web
+            && let Ok(id) = w.device()
+            && !id.is_empty()
+        {
+            self.target = id;
+            self.send(Msg::Target(self.target.clone()));
+            return Ok(());
+        }
+        self.web = None;
+        self.send(Msg::Audio("Подключаем звук…".into()));
+        let token = self.auth.access(false)?;
+        let w = crate::web::Web::launch(token, cfg!(test))?;
+        self.target = w.device()?;
+        self.web = Some(w);
+        self.send(Msg::Target(self.target.clone()));
+        self.send(Msg::Audio("Этот ПК · Spotify SDK".into()));
+        Ok(())
+    }
     fn audio(&mut self, q: u16, n: bool) -> R<()> {
+        self.web = None;
+        self.web_mode = false;
         self.local = None;
         self.target.clear();
         self.send(Msg::Target(String::new()));
         self.send(Msg::Audio("Подключаем ПК…".into()));
-        let token = self.auth.access(false)?;
+        let token = self
+            .native
+            .access(false)
+            .or_else(|_| self.native.access(true))?;
         match self.rt.block_on(start(token, q, n)) {
             Ok(local) => {
                 self.target = local.session.device_id().into();
@@ -164,7 +199,7 @@ impl Worker {
                 self.send(Msg::Audio(format!("ПК · {q} кбит/с")))
             }
             Err(e) => {
-                self.send(Msg::Audio("Только пульт".into()));
+                self.pc();
                 return Err(e);
             }
         }
@@ -173,24 +208,39 @@ impl Worker {
     fn run(&mut self, j: Job) -> R<()> {
         use Job::*;
         match j {
-            Login(id, interactive, q, n) => {
+            Login(id, interactive, _q, _n) => {
                 self.auth.id = id;
                 if let Err(e) = self.auth.access(interactive) {
                     self.send(Msg::Ready(false));
                     return Err(e);
                 }
                 self.send(Msg::Ready(true));
-                self.audio(q, n)?
+                self.pc();
             }
             Logout => {
                 self.local = None;
                 self.target.clear();
+                self.web = None;
+                let _ = self.native.logout();
                 self.auth.logout()?;
                 self.send(Msg::Ready(false))
             }
-            Audio(q, n) => self.audio(q, n)?,
+            Audio(q, n) => {
+                if let Err(e) = self.audio(q, n) {
+                    self.pc();
+                    return Err(e);
+                }
+            }
             Page(title, path) => {
-                let v = self.api(Method::GET, &path, V::Null)?;
+                let v = match self.api(Method::GET, &path, V::Null) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if title == "@likes" {
+                            self.send(Msg::Page(title, path, V::Null))
+                        }
+                        return Err(e);
+                    }
+                };
                 self.send(Msg::Page(title, path, v))
             }
             Devices => {
@@ -198,18 +248,51 @@ impl Worker {
                 self.send(Msg::Devices(v))
             }
             Poll => {
+                if let Some(web) = &self.web {
+                    web.refresh(self.auth.access(false)?);
+                    if let Err(e) = web.device() {
+                        if self.web_mode {
+                            self.send(Msg::Note(e.clone()));
+                        }
+                        if !e.starts_with("Разреши") {
+                            self.web = None;
+                            if self.web_mode {
+                                self.pc()
+                            }
+                        }
+                    }
+                }
                 let v = self.api(
                     Method::GET,
                     "me/player?additional_types=track,episode",
                     V::Null,
                 )?;
-                self.send(Msg::Now(v))
+                if !self.web_mode || v["device"]["id"] == self.target {
+                    self.send(Msg::Now(v))
+                } else {
+                    self.send(Msg::Now(V::Null))
+                }
             }
             Action(m, p, v) => {
                 self.api(m, &p, v)?;
                 self.send(Msg::Note("Готово".into()))
             }
-            Play(body, suffix) => {
+            Play(mut body, suffix) => {
+                if self.web_mode {
+                    if suffix != "play" && self.web.is_none() {
+                        return Err("Сначала выбери трек".into());
+                    }
+                    let fresh = self.web.is_none();
+                    if let Err(e) = self.connect_web() {
+                        self.pc();
+                        return Err(e);
+                    }
+                    if fresh && body.is_null() && suffix == "play" {
+                        let v = self.api(Method::GET, "me/tracks?limit=1", V::Null)?;
+                        let first = crate::items(&v).into_iter().next().ok_or("Выбери трек")?;
+                        body = json!({"uris":[first["uri"]]});
+                    }
+                }
                 let mut p = format!("me/player/{suffix}");
                 if !self.target.is_empty() {
                     p.push_str(&format!(
@@ -227,6 +310,10 @@ impl Worker {
                 self.api(method, &p, body)?;
             }
             Select(id) => {
+                if id == "@pc" {
+                    self.pc();
+                    return Ok(());
+                }
                 if !id.is_empty() {
                     self.api(
                         Method::PUT,
@@ -234,6 +321,10 @@ impl Worker {
                         json!({"device_ids":[id],"play":false}),
                     )?;
                 }
+                self.web_mode = self
+                    .web
+                    .as_ref()
+                    .is_some_and(|w| w.device().ok().as_ref() == Some(&id));
                 self.target = id;
                 self.send(Msg::Target(self.target.clone()))
             }
@@ -251,6 +342,9 @@ pub fn worker(rx: Receiver<Job>, tx: Sender<Msg>) {
         auth: Auth::new(),
         rt,
         local: None,
+        web: None,
+        web_mode: true,
+        native: Auth::player(),
         tx,
         target: String::new(),
         blocked: Instant::now(),

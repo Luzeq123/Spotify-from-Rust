@@ -11,54 +11,6 @@ pub fn icon() -> e::IconData {
         rgba: a.into_raw(),
     }
 }
-fn local_fonts(f: &mut e::FontDefinitions) -> usize {
-    use std::io::Read;
-    let bold = FontFamily::Name("bold".into());
-    let title = FontFamily::Name("title".into());
-    f.families.insert(title.clone(), f.families[&bold].clone());
-    let Some(root) = std::env::var_os("APPDATA") else {
-        return 0;
-    };
-    let Ok(file) = fs::File::open(std::path::PathBuf::from(root).join("Spotify/Apps/xpui.spa"))
-    else {
-        return 0;
-    };
-    let Ok(mut zip) = zip::ZipArchive::new(file) else {
-        return 0;
-    };
-    let mut count = 0;
-    for (family, face, weight) in [
-        (FontFamily::Proportional, "SpotifyMixUI", "Regular"),
-        (bold, "SpotifyMixUI", "Bold"),
-        (title, "SpotifyMixUITitle", "Extrabold"),
-    ] {
-        for subset in ["Cyrl-", ""] {
-            let key = format!("fonts/{face}-{subset}{weight}.woff2");
-            let Ok(entry) = zip.by_name(&key) else {
-                continue;
-            };
-            let mut data = vec![];
-            if entry.take(2_000_000).read_to_end(&mut data).is_err() {
-                continue;
-            }
-            if let Ok(bytes) = woff2_patched::convert_woff2_to_ttf(&mut &data[..]) {
-                f.font_data
-                    .insert(key.clone(), e::FontData::from_owned(bytes).into());
-                f.families.get_mut(&family).unwrap().insert(0, key);
-                count += 1;
-            }
-        }
-    }
-    count
-}
-#[test]
-fn local_typography() {
-    let mut f = e::FontDefinitions::default();
-    f.families.insert(FontFamily::Name("bold".into()), vec![]);
-    let n = local_fonts(&mut f);
-    println!("Loaded {n} local faces");
-    assert!(n <= 6);
-}
 pub fn fonts(c: &e::Context) {
     let mut f = e::FontDefinitions::default();
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or("C:\\Windows".into()))
@@ -83,7 +35,10 @@ pub fn fonts(c: &e::Context) {
             list,
         );
     }
-    local_fonts(&mut f);
+    f.families.insert(
+        FontFamily::Name("title".into()),
+        f.families[&FontFamily::Name("bold".into())].clone(),
+    );
     c.set_fonts(f);
 }
 pub fn bold(s: impl Into<String>, size: f32) -> T {

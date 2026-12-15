@@ -11,20 +11,20 @@ use url::Url;
 
 pub type R<T> = Result<T, String>;
 pub const REDIRECT: &str = "http://127.0.0.1:8897/callback";
-const SCOPES: &str = "streaming user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read";
+const SCOPES: &str = "streaming user-read-email user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative playlist-modify-private user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read";
 fn challenge(v: &str) -> String {
     B64.encode(Sha256::digest(v.as_bytes()))
 }
-fn callback(target: &str, state: &str) -> Option<String> {
+fn callback_at(target: &str, state: &str, path: &str) -> Option<String> {
     let url = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
-    if url.path() != "/callback" || !url.query_pairs().any(|(k, v)| k == "state" && v == state) {
+    if url.path() != path || !url.query_pairs().any(|(k, v)| k == "state" && v == state) {
         return None;
     }
     url.query_pairs()
         .find(|(k, _)| k == "code")
         .map(|(_, v)| v.into_owned())
 }
-fn authorize(id: &str) -> R<(String, String)> {
+fn authorize(id: &str, redirect: &str, scopes: &str) -> R<(String, String)> {
     let listener = TcpListener::bind("127.0.0.1:8897").map_err(|_| "Порт 8897 занят")?;
     listener
         .set_nonblocking(true)
@@ -35,8 +35,8 @@ fn authorize(id: &str) -> R<(String, String)> {
     u.query_pairs_mut().extend_pairs([
         ("client_id", id),
         ("response_type", "code"),
-        ("redirect_uri", REDIRECT),
-        ("scope", SCOPES),
+        ("redirect_uri", redirect),
+        ("scope", scopes),
         ("state", &state),
         ("code_challenge_method", "S256"),
         ("code_challenge", &challenge(&verifier)),
@@ -51,9 +51,19 @@ fn authorize(id: &str) -> R<(String, String)> {
             let code = line
                 .strip_prefix("GET ")
                 .and_then(|v| v.split_whitespace().next())
-                .and_then(|v| callback(v, &state));
+                .and_then(|v| {
+                    callback_at(
+                        v,
+                        &state,
+                        if redirect == REDIRECT {
+                            "/callback"
+                        } else {
+                            "/login"
+                        },
+                    )
+                });
             let message = if code.is_some() {
-                "200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\nReturn to PulseDeck."
+                "200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<!doctype html><meta charset=utf-8><title>Spotify from Rust</title><style>body{background:#121212;color:white;text-align:center;padding:20vh 5vw;font:18px Segoe UI}strong{color:#1ed760}</style><strong>Spotify from Rust</strong><h1>Вернись в приложение</h1>Ответ Spotify получен. Эту вкладку можно закрыть.<script>history.replaceState(null,'','/')</script>"
             } else {
                 "400 Bad Request\r\nConnection: close\r\n\r\nInvalid callback."
             };
@@ -72,6 +82,7 @@ fn authorize(id: &str) -> R<(String, String)> {
 pub struct Auth {
     pub client: Client,
     pub id: String,
+    audio: bool,
     token: String,
     until: Instant,
 }
@@ -84,13 +95,27 @@ impl Auth {
                 .build()
                 .unwrap(),
             id: String::new(),
+            audio: false,
             token: String::new(),
             until: Instant::now(),
         }
     }
+    pub fn player() -> Self {
+        let mut a = Self::new();
+        a.id = librespot::core::config::SessionConfig::default().client_id;
+        a.audio = true;
+        a
+    }
     fn vault(&self) -> R<keyring::Entry> {
-        keyring::Entry::new("PulseDeck", &self.id)
-            .map_err(|_| "Хранилище Windows недоступно".into())
+        keyring::Entry::new(
+            if self.audio {
+                "SpotifyFromRust.Audio"
+            } else {
+                "PulseDeck"
+            },
+            &self.id,
+        )
+        .map_err(|_| "Хранилище Windows недоступно".into())
     }
     pub fn logout(&mut self) -> R<()> {
         self.token.clear();
@@ -106,10 +131,15 @@ impl Auth {
         let vault = self.vault()?;
         let mut params = vec![("client_id", self.id.clone())];
         if login {
-            let (code, v) = authorize(&self.id)?;
+            let (redirect, scopes) = if self.audio {
+                ("http://127.0.0.1:8897/login", "streaming user-read-private")
+            } else {
+                (REDIRECT, SCOPES)
+            };
+            let (code, v) = authorize(&self.id, redirect, scopes)?;
             params.extend([
                 ("grant_type", "authorization_code".into()),
-                ("redirect_uri", REDIRECT.into()),
+                ("redirect_uri", redirect.into()),
                 ("code", code),
                 ("code_verifier", v),
             ]);
@@ -151,6 +181,9 @@ impl Auth {
 }
 #[cfg(test)]
 mod tests {
+    fn callback(target: &str, state: &str) -> Option<String> {
+        super::callback_at(target, state, "/callback")
+    }
     use super::*;
     #[test]
     fn pkce() {
