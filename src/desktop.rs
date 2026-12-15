@@ -124,7 +124,7 @@ impl Deck {
                 if self.path == HOME {
                     p.add(e::Shape::convex_polygon(shape, color, e::Stroke::NONE));
                 } else {
-                    p.add(e::Shape::closed_line(shape, e::Stroke::new(1.8, color)));
+                    p.add(e::Shape::closed_line(shape, e::Stroke::new(1.8_f32, color)));
                 }
                 p.rect_filled(
                     e::Rect::from_center_size(center + vec2(0., 6.), vec2(6., 9.)),

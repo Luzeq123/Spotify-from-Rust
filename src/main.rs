@@ -427,7 +427,7 @@ impl Deck {
         }
     }
     fn sound(&mut self, u: &mut Ui) {
-        u.label(bold("Качество звука", 16.));
+        u.label(bold("Качество звука · только librespot", 16.));
         if self.ready {
             u.horizontal(|u| {
                 u.colored_label(self.pref.theme.sub(), "Качество стриминга на ПК");
@@ -575,7 +575,7 @@ impl Deck {
             self.pref.theme.sub(),
             "Экспериментальный режим. Потребуется отдельный вход. Доступен не всем аккаунтам.",
         );
-        if u.button("Применить и слушать на ПК").clicked() {
+        if u.button("Подключить встроенный плеер").clicked() {
             self.pref.save();
             self.send(Job::Audio(self.pref.q, self.pref.norm));
             self.send(Job::Devices)
@@ -795,9 +795,19 @@ impl Deck {
                     },
                 );
             }
-            if res.double_clicked()
-                || res.clicked()
-                    && (!playable || res.interact_pointer_pos().is_some_and(|p| p.x < left))
+            let hit = u.interact(
+                e::Rect::from_min_max(e::pos2(left, rect.top()), e::pos2(right, rect.bottom())),
+                u.id().with(("track", uri, i)),
+                e::Sense::click(),
+            );
+            if hit
+                .clone()
+                .on_hover_text("Двойной щелчок для запуска")
+                .double_clicked()
+                || (!playable && hit.clicked())
+                || (res.clicked()
+                    && !res.double_clicked()
+                    && res.interact_pointer_pos().is_some_and(|p| p.x < left))
             {
                 if playable {
                     let uris: Vec<_> = indexes[ordinal..]
@@ -959,13 +969,12 @@ fn native_check() {
     let token = auth.access(false).unwrap();
     let saved: V = auth
         .client
-        .get("https://api.spotify.com/v1/me/tracks?limit=1")
+        .get("https://api.spotify.com/v1/me/tracks?limit=5")
         .bearer_auth(token)
         .send()
         .unwrap()
         .json()
         .unwrap();
-    let uri = SpotifyUri::from_uri(text(&saved["items"][0]["track"]["uri"])).unwrap();
     let token = auth::Auth::player().access(false).unwrap();
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let s = Session::new(Default::default(), None);
@@ -987,7 +996,15 @@ fn native_check() {
                 || audio_backend::find(None).unwrap()(None, Default::default()),
             );
             let mut ch = p.get_player_event_channel();
-            p.load(uri.clone(), true, 0);
+            let uri = SpotifyUri::from_uri(text(
+                &saved["items"][match bitrate {
+                    Bitrate::Bitrate320 => 1,
+                    Bitrate::Bitrate160 => 3,
+                    _ => 4,
+                }]["track"]["uri"],
+            ))
+            .unwrap();
+            p.load(uri, true, 0);
             let _ = tokio::time::timeout(Duration::from_secs(20), async {
                 while let Some(e) = ch.recv().await {
                     match e {

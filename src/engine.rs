@@ -175,17 +175,20 @@ impl Worker {
         self.send(Msg::Target(self.target.clone()));
         self.send(Msg::Audio(format!("Этот ПК · {} кбит/с", self.quality)));
     }
-    fn audio(&mut self, q: u16, n: bool) -> R<()> {
+    fn audio(&mut self, q: u16, n: bool, interactive: bool) -> R<()> {
         self.quality = q;
         self.norm = n;
         self.local = None;
         self.target.clear();
         self.send(Msg::Target(String::new()));
         self.send(Msg::Audio("Подключаем ПК…".into()));
-        let token = self
-            .native
-            .access(false)
-            .or_else(|_| self.native.access(true))?;
+        let token = self.native.access(false).or_else(|_| {
+            if interactive {
+                self.native.access(true)
+            } else {
+                Err("Открой настройки и подключи встроенный плеер".into())
+            }
+        })?;
         match self.rt.block_on(start(self.tx.clone(), token, q, n)) {
             Ok(local) => {
                 self.target = local.session.device_id().into();
@@ -223,7 +226,7 @@ impl Worker {
                 self.send(Msg::Ready(false))
             }
             Audio(q, n) => {
-                if let Err(e) = self.audio(q, n) {
+                if let Err(e) = self.audio(q, n, true) {
                     self.pc();
                     return Err(e);
                 }
@@ -265,7 +268,7 @@ impl Worker {
                     if suffix != "play" {
                         return Err("Выбери трек".into());
                     }
-                    if let Err(e) = self.audio(self.quality, self.norm) {
+                    if let Err(e) = self.audio(self.quality, self.norm, false) {
                         self.pc();
                         return Err(e);
                     }
@@ -273,6 +276,38 @@ impl Worker {
                         let v = self.api(Method::GET, "me/tracks?limit=1", V::Null)?;
                         let first = crate::items(&v).into_iter().next().ok_or("Выбери трек")?;
                         body = json!({"uris":[first["uri"]]});
+                    }
+                }
+                if let Some(local) = &self.local
+                    && local.session.device_id() == self.target
+                {
+                    use librespot::connect::{LoadRequest, LoadRequestOptions};
+                    let sp = &local.sp;
+                    let result = match suffix.as_str() {
+                        "play" if body["uris"].is_array() => {
+                            let tracks: Vec<String> = serde_json::from_value(body["uris"].clone())
+                                .map_err(|_| "Ошибка списка треков")?;
+                            if tracks.is_empty() {
+                                return Err("Нет треков для воспроизведения".into());
+                            }
+                            Some(sp.activate().and_then(|_| {
+                                sp.load(LoadRequest::from_tracks(
+                                    tracks,
+                                    LoadRequestOptions {
+                                        start_playing: true,
+                                        ..Default::default()
+                                    },
+                                ))
+                            }))
+                        }
+                        "play" if body.is_null() => Some(sp.play()),
+                        "pause" => Some(sp.pause()),
+                        "next" => Some(sp.next()),
+                        "previous" => Some(sp.prev()),
+                        _ => None,
+                    };
+                    if let Some(result) = result {
+                        return result.map_err(|_| "Встроенный плеер отключён".into());
                     }
                 }
                 let mut p = format!("me/player/{suffix}");
